@@ -58,7 +58,7 @@ export default function WorkspacePage() {
     healthState,
     healthError,
     lastCheckedAt,
-    retryHealth,
+    checkBackendHealth,
   } = useWorkspaceStore();
 
   return (
@@ -84,7 +84,7 @@ export default function WorkspacePage() {
         healthState={healthState}
         healthError={healthError}
         lastCheckedAt={lastCheckedAt}
-        onRetryHealth={retryHealth}
+        onRetryHealth={checkBackendHealth}
       />
 
       <section
