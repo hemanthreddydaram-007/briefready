@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Literal, Optional
+from typing import Any, Literal, Optional, Sequence
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 MAX_INPUT_CODE_POINTS = 8000
@@ -140,6 +140,25 @@ class EvidenceRef(StrictBaseModel):
     matched_by_context: bool
 
 
+def _validate_conflict_fields(
+    status: PrimaryStatus,
+    flags: list[RequirementFlag],
+    conflict_id: Optional[str],
+    conflict_summary: Optional[str],
+) -> None:
+    """Validate Conflict flag consistency with status and conflict metadata."""
+    has_conflict = RequirementFlag.CONFLICT in flags
+    if has_conflict:
+        if status != PrimaryStatus.UNCLEAR:
+            raise ValueError("Conflicting item must have primary status Unclear.")
+        if not conflict_id or not conflict_id.strip():
+            raise ValueError("Conflicting item requires non-empty conflict_id.")
+        if not conflict_summary or not conflict_summary.strip():
+            raise ValueError("Conflicting item requires non-empty conflict_summary.")
+    elif conflict_id is not None or conflict_summary is not None:
+        raise ValueError("conflict_id and conflict_summary must be null when Conflict flag is absent.")
+
+
 def _validate_core_item_invariants(
     item_id: str,
     status: PrimaryStatus,
@@ -156,16 +175,7 @@ def _validate_core_item_invariants(
     if len(set(flags)) != len(flags):
         raise ValueError("flags must not contain duplicate values.")
 
-    has_conflict = RequirementFlag.CONFLICT in flags
-    if has_conflict:
-        if status != PrimaryStatus.UNCLEAR:
-            raise ValueError("Conflicting item must have primary status Unclear.")
-        if not conflict_id or not conflict_id.strip():
-            raise ValueError("Conflicting item requires non-empty conflict_id.")
-        if not conflict_summary or not conflict_summary.strip():
-            raise ValueError("Conflicting item requires non-empty conflict_summary.")
-    elif conflict_id is not None or conflict_summary is not None:
-        raise ValueError("conflict_id and conflict_summary must be null when Conflict flag is absent.")
+    _validate_conflict_fields(status, flags, conflict_id, conflict_summary)
 
     if status == PrimaryStatus.CONFIRMED:
         if unresolved_reason is not None:
@@ -193,6 +203,95 @@ def _validate_core_item_invariants(
                 raise ValueError(
                     "Ambiguous context (matched_by_context=false) requires Needs human review flag."
                 )
+
+
+class Call1CandidateItem(StrictBaseModel):
+    """Gemini Call 1 extracted candidate requirement before Python evidence verification."""
+
+    id: str = Field(min_length=1)
+    category: RequirementCategory
+    summary: str = Field(min_length=1)
+    status: PrimaryStatus
+    flags: list[RequirementFlag] = Field(default_factory=list)
+    conflict_id: Optional[str] = None
+    conflict_summary: Optional[str] = None
+    unresolved_reason: Optional[str] = None
+    evidence_candidate: Optional[EvidenceCandidate] = None
+
+    @model_validator(mode="after")
+    def validate_candidate_invariants(self) -> "Call1CandidateItem":
+        if self.id.strip() == "":
+            raise ValueError("Requirement item id must be non-empty.")
+        if self.summary.strip() == "":
+            raise ValueError("Requirement item summary must be non-empty.")
+        if len(set(self.flags)) != len(self.flags):
+            raise ValueError("flags must not contain duplicate values.")
+
+        _validate_conflict_fields(self.status, self.flags, self.conflict_id, self.conflict_summary)
+
+        if self.status == PrimaryStatus.CONFIRMED:
+            if self.unresolved_reason is not None:
+                raise ValueError("Confirmed item must have unresolved_reason=null.")
+            if self.evidence_candidate is None:
+                raise ValueError("Confirmed item requires evidence_candidate.")
+        elif self.status == PrimaryStatus.MISSING:
+            if not self.unresolved_reason or not self.unresolved_reason.strip():
+                raise ValueError("Missing item requires non-empty unresolved_reason.")
+            if self.evidence_candidate is not None:
+                raise ValueError("Missing item must have evidence_candidate=null.")
+        else:  # PrimaryStatus.UNCLEAR
+            if not self.unresolved_reason or not self.unresolved_reason.strip():
+                raise ValueError("Unclear item requires non-empty unresolved_reason.")
+            if self.evidence_candidate is None:
+                raise ValueError("Unclear item requires evidence_candidate.")
+        return self
+
+
+def _validate_item_question_cross_references(
+    items: Sequence[Any],
+    suggestions: Sequence[Any],
+    questions: Sequence[Any],
+) -> set[str]:
+    """Validate unique IDs, question ranks, item links, and conflict-group consistency."""
+    item_ids = [item.id for item in items]
+    if len(item_ids) != len(set(item_ids)):
+        raise ValueError("Requirement item IDs must be unique.")
+    item_id_set = set(item_ids)
+
+    sug_ids = [sug.id for sug in suggestions]
+    if len(sug_ids) != len(set(sug_ids)):
+        raise ValueError("Suggestion IDs must be unique.")
+    for sug in suggestions:
+        if sug.related_item_id is not None and sug.related_item_id not in item_id_set:
+            raise ValueError(f"Suggestion {sug.id} references unknown item {sug.related_item_id}.")
+
+    q_ids = [q.id for q in questions]
+    if len(q_ids) != len(set(q_ids)):
+        raise ValueError("Question IDs must be unique.")
+    ranks = [q.priority_rank for q in questions]
+    if ranks != list(range(1, len(ranks) + 1)):
+        raise ValueError("Question priority_rank must be sequential starting from 1.")
+    for q in questions:
+        if not set(q.related_item_ids).issubset(item_id_set):
+            raise ValueError(f"Question {q.id} references unknown requirement item IDs.")
+
+    conflict_groups: dict[str, list[Any]] = {}
+    conflict_item_ids: set[str] = set()
+    for item in items:
+        if item.conflict_id is not None:
+            conflict_groups.setdefault(item.conflict_id, []).append(item)
+            conflict_item_ids.add(item.id)
+    for cid, members in conflict_groups.items():
+        if len(members) < 2:
+            raise ValueError(f"Conflict group {cid} must contain at least 2 items.")
+        summaries = {member.conflict_summary for member in members}
+        if len(summaries) != 1:
+            raise ValueError(f"Conflict group {cid} members must share identical conflict_summary.")
+    for q in questions:
+        if q.is_conflict_question and not (set(q.related_item_ids) & conflict_item_ids):
+            raise ValueError(f"Conflict question {q.id} must reference an actual conflict group.")
+
+    return item_id_set
 
 
 class PreAuditRequirementItem(StrictBaseModel):
@@ -280,6 +379,26 @@ class ClientQuestion(StrictBaseModel):
     def validate_question(self) -> "ClientQuestion":
         if len(set(self.related_item_ids)) != len(self.related_item_ids):
             raise ValueError("related_item_ids must not contain duplicates.")
+        return self
+
+
+class Call1Output(StrictBaseModel):
+    """Structured output contract expected from Gemini Call 1."""
+
+    project_type_detected: str = Field(min_length=1)
+    candidate_items: list[Call1CandidateItem] = Field(min_length=1, max_length=MAX_REQUIREMENT_ITEMS)
+    suggestions: list[SuggestionItem] = Field(default_factory=list, max_length=MAX_SUGGESTIONS)
+    questions: list[ClientQuestion] = Field(default_factory=list, max_length=MAX_QUESTIONS)
+
+    @model_validator(mode="after")
+    def validate_call1_cross_references(self) -> "Call1Output":
+        if self.project_type_detected.strip() == "":
+            raise ValueError("project_type_detected must be non-empty.")
+        _validate_item_question_cross_references(
+            self.candidate_items,
+            self.suggestions,
+            self.questions,
+        )
         return self
 
 
@@ -405,43 +524,11 @@ class AnalyzeResponse(StrictBaseModel):
 
     @model_validator(mode="after")
     def validate_cross_references(self) -> "AnalyzeResponse":
-        item_ids = [item.id for item in self.items]
-        if len(item_ids) != len(set(item_ids)):
-            raise ValueError("Requirement item IDs must be unique.")
-        item_id_set = set(item_ids)
-
-        sug_ids = [sug.id for sug in self.suggestions]
-        if len(sug_ids) != len(set(sug_ids)):
-            raise ValueError("Suggestion IDs must be unique.")
-        for sug in self.suggestions:
-            if sug.related_item_id is not None and sug.related_item_id not in item_id_set:
-                raise ValueError(f"Suggestion {sug.id} references unknown item {sug.related_item_id}.")
-
-        q_ids = [q.id for q in self.questions]
-        if len(q_ids) != len(set(q_ids)):
-            raise ValueError("Question IDs must be unique.")
-        ranks = [q.priority_rank for q in self.questions]
-        if ranks != list(range(1, len(ranks) + 1)):
-            raise ValueError("Question priority_rank must be sequential starting from 1.")
-        for q in self.questions:
-            if not set(q.related_item_ids).issubset(item_id_set):
-                raise ValueError(f"Question {q.id} references unknown requirement item IDs.")
-
-        conflict_groups: dict[str, list[RequirementItem]] = {}
-        conflict_item_ids: set[str] = set()
-        for item in self.items:
-            if item.conflict_id is not None:
-                conflict_groups.setdefault(item.conflict_id, []).append(item)
-                conflict_item_ids.add(item.id)
-        for cid, members in conflict_groups.items():
-            if len(members) < 2:
-                raise ValueError(f"Conflict group {cid} must contain at least 2 items.")
-            summaries = {member.conflict_summary for member in members}
-            if len(summaries) != 1:
-                raise ValueError(f"Conflict group {cid} members must share identical conflict_summary.")
-        for q in self.questions:
-            if q.is_conflict_question and not (set(q.related_item_ids) & conflict_item_ids):
-                raise ValueError(f"Conflict question {q.id} must reference an actual conflict group.")
+        item_id_set = _validate_item_question_cross_references(
+            self.items,
+            self.suggestions,
+            self.questions,
+        )
 
         brief_ids = (
             {entry.item_id for entry in self.brief.confirmed_entries}
