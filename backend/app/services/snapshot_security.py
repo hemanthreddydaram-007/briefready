@@ -124,11 +124,22 @@ def canonicalize_snapshot_bytes(snapshot: RetrySnapshot) -> bytes:
     ).encode("utf-8")
 
 
+def _validate_signing_secret(secret: str) -> bytes:
+    """Validate that HMAC signing secret is non-blank and >= 32 UTF-8 bytes."""
+    if not isinstance(secret, str) or not secret.strip():
+        raise ValueError("RETRY_SNAPSHOT_HMAC_SECRET must be set and non-blank.")
+    secret_bytes = secret.encode("utf-8")
+    if len(secret_bytes) < 32:
+        raise ValueError("RETRY_SNAPSHOT_HMAC_SECRET must be at least 32 UTF-8 bytes.")
+    return secret_bytes
+
+
 def _compute_snapshot_signature(snapshot: RetrySnapshot, secret: str) -> str:
     """Compute domain-separated HMAC-SHA256 hex signature over canonical snapshot bytes."""
+    secret_bytes = _validate_signing_secret(secret)
     canonical = canonicalize_snapshot_bytes(snapshot)
     return hmac.new(
-        secret.encode("utf-8"),
+        secret_bytes,
         SNAPSHOT_DOMAIN_PREFIX + canonical,
         hashlib.sha256,
     ).hexdigest()

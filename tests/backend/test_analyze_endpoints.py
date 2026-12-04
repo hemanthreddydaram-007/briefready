@@ -732,8 +732,9 @@ def test_post_analyze_input_guards_reject_with_422_and_zero_gemini_calls() -> No
     assert len(fake_sdk.models.call2_calls) == 0
 
     # 5. Boundary: exactly 8000 emoji code points passes input guard (200 OK)
-    exact_8000_resp = client.post("/api/analyze", json={"raw_text": "Create a mobile-friendly site ASAP. " + ("🚀" * 7965)})
-    assert len("Create a mobile-friendly site ASAP. " + ("🚀" * 7965)) == MAX_INPUT_CODE_POINTS
+    exact_8000_text = "Create a mobile-friendly site ASAP. " + ("🚀" * 7964)
+    exact_8000_resp = client.post("/api/analyze", json={"raw_text": exact_8000_text})
+    assert len(exact_8000_text) == MAX_INPUT_CODE_POINTS
     assert exact_8000_resp.status_code == 200
 
 

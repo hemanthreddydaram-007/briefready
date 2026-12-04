@@ -193,7 +193,7 @@ export default function WorkspacePage() {
             result={analysisResult}
             editsByItemId={editsByItemId}
             checklistCheckedByItemId={checklistCheckedByItemId}
-            onEditEntry={updateBriefEdit}
+            onUpdateEdit={updateBriefEdit}
           />
         )}
       </section>

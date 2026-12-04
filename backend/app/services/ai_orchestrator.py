@@ -90,7 +90,7 @@ def _assemble_analyze_response(
             request_id=request_id,
             raw_text=raw_text,
             project_type_detected=project_type_detected,
-            pre_audit_items=list(pre_audit_items),
+            pre_audit_candidate_items=list(pre_audit_items),
             suggestions=list(suggestions),
             questions=list(questions),
             model_call1=model_call1,

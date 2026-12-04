@@ -297,15 +297,17 @@ def test_error_envelope_422_and_404(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_m1_does_not_expose_analyze_routes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """M1 foundation must not register /api/analyze or /api/analyze/retry-audit."""
+    """Verify M1 health route remains registered alongside M2 /api/analyze endpoints with 422 guards."""
     app = _create_test_app(monkeypatch)
-    registered_paths = {getattr(route, "path", None) for route in app.routes}
-    assert "/api/analyze" not in registered_paths
-    assert "/api/analyze/retry-audit" not in registered_paths
+    registered_paths = set(app.openapi()["paths"].keys())
+    assert "/health" in registered_paths
+    assert "/api/analyze" in registered_paths
+    assert "/api/analyze/retry-audit" in registered_paths
 
     client = TestClient(app)
-    assert client.post("/api/analyze", json={"raw_text": "Build a website."}).status_code == 404
-    assert client.post("/api/analyze/retry-audit", json={}).status_code == 404
+    assert client.get("/health").json() == {"status": "ok"}
+    assert client.post("/api/analyze", json={}).status_code == 422
+    assert client.post("/api/analyze/retry-audit", json={}).status_code == 422
 
 
 def test_frozen_m0_v2_schema_invariants() -> None:

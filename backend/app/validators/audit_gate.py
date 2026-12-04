@@ -56,6 +56,14 @@ def _validate_audits_against_candidates(
             raise AuditGateError(
                 f"Call 2 cannot audit or upgrade non-Confirmed item {audit.item_id!r}."
             )
+        if not isinstance(audit.reason, str) or not audit.reason.strip():
+            raise AuditGateError(
+                f"Call 2 audit for item_id {audit.item_id!r} requires a non-empty reason."
+            )
+        if len(audit.reason.strip()) > 500:
+            raise AuditGateError(
+                f"Call 2 audit reason for item_id {audit.item_id!r} exceeds 500 characters."
+            )
         audits_by_id[audit.item_id] = audit
 
     missing_ids = sorted(eligible_ids - set(audits_by_id.keys()))
