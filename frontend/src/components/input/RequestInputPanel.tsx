@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { Loader2 } from "lucide-react";
+import type { AnalysisConnectionState } from "@/components/states/StatusBanners";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,25 +13,37 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
-import { validateInputBounds } from "@/lib/validation/inputBounds";
 import { cn } from "@/lib/utils";
+import { validateInputBounds } from "@/lib/validation/inputBounds";
 import { MAX_INPUT_CODE_POINTS } from "@/types/api";
 
 export interface RequestInputPanelProps {
   rawText: string;
   onChangeRawText: (v: string) => void;
+  onAnalyze?: () => void | Promise<void>;
+  analysisState?: AnalysisConnectionState;
 }
+
+const STATUS_HINT_MAP: Record<AnalysisConnectionState, string> = {
+  idle: "Two-step AI analysis via POST /api/analyze",
+  analyzing: "Running two-step analysis...",
+  retrying: "Retrying Call 2 semantic audit...",
+  waking: "Waking analysis service...",
+  ready: "Analysis complete — raw input preserved",
+  error: "Previous attempt failed — raw input preserved",
+};
 
 /**
  * Client request input panel with live Unicode code-point counting,
- * M0 bounds validation, and an M1-guarded analyze action.
+ * M0 bounds validation, and live two-step analysis trigger.
  */
 export function RequestInputPanel({
   rawText,
   onChangeRawText,
+  onAnalyze,
+  analysisState = "idle",
 }: RequestInputPanelProps) {
   const [touched, setTouched] = useState(false);
-  const [m1GuardMessage, setM1GuardMessage] = useState<string | null>(null);
 
   const validation = validateInputBounds(rawText);
   const { valid, codePoints, errorCode, message } = validation;
@@ -38,24 +52,20 @@ export function RequestInputPanel({
   const showValidationError =
     message !== null && (isOversized || (touched && errorCode === "INPUT_EMPTY"));
 
-  function handleTextChange(nextValue: string) {
-    onChangeRawText(nextValue);
-    if (m1GuardMessage) {
-      setM1GuardMessage(null);
-    }
-  }
+  const isBusy =
+    analysisState === "analyzing" ||
+    analysisState === "retrying" ||
+    analysisState === "waking";
+  const isAnalyzeDisabled = isBusy || !valid || !onAnalyze;
 
   function handleAnalyzeClick() {
     setTouched(true);
 
-    if (!valid) {
-      setM1GuardMessage(null);
+    if (!valid || isBusy || !onAnalyze) {
       return;
     }
 
-    setM1GuardMessage(
-      `Input validated locally (${codePoints.toLocaleString()} Unicode code points). Live AI analysis via POST /api/analyze unlocks in Milestone 2; your text remains preserved.`
-    );
+    void onAnalyze();
   }
 
   return (
@@ -76,8 +86,9 @@ export function RequestInputPanel({
           <Textarea
             id="client-request-input"
             value={rawText}
-            onChange={(event) => handleTextChange(event.target.value)}
+            onChange={(event) => onChangeRawText(event.target.value)}
             onBlur={() => setTouched(true)}
+            readOnly={isBusy}
             placeholder="Paste client emails, chat messages, or informal project notes here..."
             rows={12}
             aria-invalid={showValidationError}
@@ -109,18 +120,18 @@ export function RequestInputPanel({
           </Alert>
         )}
 
-        {m1GuardMessage && !showValidationError && (
-          <Alert variant="default" className="py-2.5 text-xs">
-            {m1GuardMessage}
-          </Alert>
-        )}
-
-        <div className="flex items-center justify-between gap-3 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <span className="text-xs text-muted-foreground">
-            M1 foundation guard: local bounds check only
+            {STATUS_HINT_MAP[analysisState]}
           </span>
-          <Button type="button" onClick={handleAnalyzeClick}>
-            Analyze Request (M2)
+          <Button
+            type="button"
+            onClick={handleAnalyzeClick}
+            disabled={isAnalyzeDisabled}
+            aria-busy={isBusy}
+          >
+            {isBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
+            Analyze Request
           </Button>
         </div>
       </CardContent>
