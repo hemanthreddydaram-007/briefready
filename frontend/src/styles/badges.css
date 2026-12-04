@@ -1,0 +1,126 @@
+/**
+ * BriefReady Status, Flag, and Suggestion Badges
+ * Designed for high-contrast legibility in both color screens and greyscale print.
+ * Each class combines distinct border styles, border widths, font weights,
+ * and monochrome-distinct surface/ink pairs.
+ */
+
+.br-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+/* Primary Status 1: [✓] Confirmed — bold solid 2px border, deep emerald ink */
+.br-badge-confirmed {
+  border: 2px solid #065f46;
+  background-color: #ecfdf5;
+  color: #064e3b;
+  font-weight: 700;
+}
+
+/* Primary Status 2: [?] Unclear — medium dashed 2px border, warm dark amber ink */
+.br-badge-unclear {
+  border: 2px dashed #92400e;
+  background-color: #fffbeb;
+  color: #78350f;
+  font-weight: 600;
+}
+
+/* Primary Status 3: [∅] Missing — dotted 2px border, slate ink on light ground */
+.br-badge-missing {
+  border: 2px dotted #334155;
+  background-color: #f8fafc;
+  color: #0f172a;
+  font-weight: 600;
+}
+
+/* Flag 1: [!] Conflict — unmistakable 3px double border, high-contrast crimson */
+.br-badge-conflict {
+  border: 3px double #991b1b;
+  background-color: #fef2f2;
+  color: #7f1d1d;
+  font-weight: 700;
+}
+
+/* Flag 2: [~] Vagueness — 1.5px dashed border + italic weight */
+.br-badge-vagueness {
+  border: 1.5px dashed #3730a3;
+  background-color: #eef2ff;
+  color: #1e1b4b;
+  font-weight: 500;
+  font-style: italic;
+}
+
+/* Flag 3: [⚑] Needs human review — inverted solid high-contrast dark fill */
+.br-badge-review {
+  border: 2px solid #111827;
+  background-color: #1f2937;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+/* Separate Non-Committal Metadata: [+] Suggestion — lightweight 1.5px dotted on white */
+.br-badge-suggestion {
+  border: 1.5px dotted #4b5563;
+  background-color: #ffffff;
+  color: #374151;
+  font-weight: 500;
+}
+
+@media print {
+  .br-badge {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .br-badge-confirmed {
+    border-color: #111111;
+    background-color: #f3f4f6;
+    color: #000000;
+  }
+
+  .br-badge-unclear {
+    border-color: #262626;
+    background-color: #ffffff;
+    color: #000000;
+  }
+
+  .br-badge-missing {
+    border-color: #404040;
+    background-color: #ffffff;
+    color: #171717;
+  }
+
+  .br-badge-conflict {
+    border-color: #000000;
+    background-color: #e5e7eb;
+    color: #000000;
+  }
+
+  .br-badge-vagueness {
+    border-color: #333333;
+    background-color: #ffffff;
+    color: #171717;
+  }
+
+  .br-badge-review {
+    border-color: #000000;
+    background-color: #111111;
+    color: #ffffff;
+  }
+
+  .br-badge-suggestion {
+    border-color: #525252;
+    background-color: #ffffff;
+    color: #262626;
+  }
+}
