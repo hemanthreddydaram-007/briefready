@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DEFAULT_ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
 DEFAULT_MAX_REQUEST_BODY_BYTES = 262144
 DEFAULT_RETRY_SNAPSHOT_TTL_SECONDS = 900
+DEFAULT_GEMINI_TIMEOUT_SECONDS = 25.0
 MIN_HMAC_SECRET_BYTES = 32
 
 
@@ -22,6 +23,7 @@ class Settings(BaseSettings):
     gemini_api_key: Optional[str] = Field(default=None, repr=False)
     gemini_call1_model: Optional[str] = None
     gemini_call2_model: Optional[str] = None
+    gemini_timeout_seconds: float = Field(default=DEFAULT_GEMINI_TIMEOUT_SECONDS, gt=0)
 
     model_config = SettingsConfigDict(
         env_file=".env",
