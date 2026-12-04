@@ -41,7 +41,16 @@ class GeminiServiceError(Exception):
         self.retry_after_seconds = retry_after_seconds
 
 
-def _extract_retry_after_seconds(exc: genai_errors.APIError) -> Optional[int]:
+def _extract_status_code(exc: Exception) -> Optional[int]:
+    """Extract an integer HTTP status code from a real or mocked provider error."""
+    for attr in ("code", "status_code"):
+        val = getattr(exc, attr, None)
+        if isinstance(val, int):
+            return val
+    return None
+
+
+def _extract_retry_after_seconds(exc: Exception) -> Optional[int]:
     """Safely parse Retry-After header from an APIError response if present."""
     response = getattr(exc, "response", None)
     headers = getattr(response, "headers", None)
@@ -57,9 +66,9 @@ def _extract_retry_after_seconds(exc: genai_errors.APIError) -> Optional[int]:
     return max(0, parsed)
 
 
-def _map_api_error(exc: genai_errors.APIError) -> tuple[GeminiServiceError, bool]:
-    """Map google-genai APIError to a normalized GeminiServiceError and retry flag."""
-    status_code = getattr(exc, "code", None)
+def _map_api_error(exc: Exception) -> tuple[GeminiServiceError, bool]:
+    """Map google-genai APIError (or status-bearing provider error) and retry flag."""
+    status_code = _extract_status_code(exc)
     if status_code == 429:
         return (
             GeminiServiceError(
@@ -206,14 +215,17 @@ class GeminiClient:
                     retryable=True,
                 )
                 should_retry = True
-            except Exception:
-                last_error = GeminiServiceError(
-                    code=ErrorCode.LLM_UNAVAILABLE,
-                    status_code=503,
-                    message="The analysis service encountered an unexpected error. Please retry.",
-                    retryable=True,
-                )
-                should_retry = False
+            except Exception as exc:
+                if _extract_status_code(exc) is not None:
+                    last_error, should_retry = _map_api_error(exc)
+                else:
+                    last_error = GeminiServiceError(
+                        code=ErrorCode.LLM_UNAVAILABLE,
+                        status_code=503,
+                        message="The analysis service encountered an unexpected error. Please retry.",
+                        retryable=True,
+                    )
+                    should_retry = False
             else:
                 try:
                     validated = _validate_structured_response(response, response_schema)
