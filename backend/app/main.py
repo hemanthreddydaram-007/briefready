@@ -12,8 +12,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import Settings, get_settings
+from app.routes.analyze import router as analyze_router
 from app.routes.health import router as health_router
 from app.schemas.errors import ErrorCode, ErrorDetail, ErrorResponse
+from app.services.gemini_client import GeminiServiceError
+from app.services.snapshot_security import RetryRateLimiter, SnapshotSecurityError
 
 BODY_GUARDED_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
@@ -45,6 +48,7 @@ def _build_error_response(
     code: ErrorCode,
     message: str,
     retryable: bool,
+    retry_after_seconds: int | None = None,
     details: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
 ) -> JSONResponse:
@@ -55,13 +59,17 @@ def _build_error_response(
             code=code,
             message=message,
             retryable=retryable,
+            retry_after_seconds=retry_after_seconds,
             details=details or {},
         ),
     )
+    response_headers = dict(headers) if headers else {}
+    if retry_after_seconds is not None:
+        response_headers["Retry-After"] = str(retry_after_seconds)
     return JSONResponse(
         status_code=status_code,
         content=payload.model_dump(mode="json"),
-        headers=headers,
+        headers=response_headers or None,
     )
 
 
@@ -154,21 +162,76 @@ class BodySizeLimitMiddleware:
         await response(scope, receive, send)
 
 
+def _classify_validation_error(request: Request, errors: Sequence[Any]) -> tuple[ErrorCode, str]:
+    """Map Pydantic/FastAPI validation errors to contract-specific 422 error codes."""
+    for err in errors:
+        err_type = str(err.get("type", ""))
+        if err_type == "json_invalid" or err_type.startswith("json_"):
+            return ErrorCode.INVALID_JSON, "Request body must be valid JSON."
+
+    for err in errors:
+        msg = str(err.get("msg", ""))
+        if "non-whitespace character" in msg:
+            return ErrorCode.INPUT_EMPTY, "Input text must contain at least 1 non-whitespace character."
+        if "Unicode code points" in msg or "must not exceed" in msg:
+            return ErrorCode.INPUT_TOO_LARGE, "Input text exceeds maximum allowed length."
+
+    if request.url.path == "/api/analyze/retry-audit":
+        for err in errors:
+            loc = [str(part) for part in err.get("loc", ())]
+            if "retry_snapshot" in loc:
+                return ErrorCode.INVALID_RETRY_SNAPSHOT, "Retry snapshot payload is invalid."
+
+    return ErrorCode.VALIDATION_ERROR, "Request validation failed."
+
+
 def _register_exception_handlers(app: FastAPI) -> None:
-    """Register unified ErrorResponse handlers for validation, HTTP, and unexpected errors."""
+    """Register unified ErrorResponse handlers for validation, service, HTTP, and unexpected errors."""
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
         request: Request,
         exc: RequestValidationError,
     ) -> JSONResponse:
+        errors = exc.errors()
+        code, message = _classify_validation_error(request, errors)
         return _build_error_response(
             request_id=_get_request_id(request),
             status_code=422,
-            code=ErrorCode.VALIDATION_ERROR,
-            message="Request validation failed.",
+            code=code,
+            message=message,
             retryable=False,
-            details={"errors": _sanitize_validation_errors(exc.errors())},
+            details={"errors": _sanitize_validation_errors(errors)},
+        )
+
+    @app.exception_handler(GeminiServiceError)
+    async def handle_gemini_error(
+        request: Request,
+        exc: GeminiServiceError,
+    ) -> JSONResponse:
+        return _build_error_response(
+            request_id=_get_request_id(request),
+            status_code=exc.status_code,
+            code=exc.code,
+            message=exc.message,
+            retryable=exc.retryable,
+            retry_after_seconds=exc.retry_after_seconds,
+            details={},
+        )
+
+    @app.exception_handler(SnapshotSecurityError)
+    async def handle_snapshot_security_error(
+        request: Request,
+        exc: SnapshotSecurityError,
+    ) -> JSONResponse:
+        return _build_error_response(
+            request_id=_get_request_id(request),
+            status_code=exc.status_code,
+            code=exc.code,
+            message=exc.message,
+            retryable=exc.retryable,
+            retry_after_seconds=exc.retry_after_seconds,
+            details={},
         )
 
     @app.exception_handler(StarletteHTTPException)
@@ -217,6 +280,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application = FastAPI(title="BriefReady API", version="0.1.0")
     application.state.settings = resolved_settings
+    application.state.retry_rate_limiter = RetryRateLimiter(
+        max_attempts=resolved_settings.retry_max_attempts_per_snapshot,
+        window_seconds=resolved_settings.retry_rate_limit_window_seconds,
+    )
 
     _register_exception_handlers(application)
 
@@ -234,6 +301,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     application.include_router(health_router)
+    application.include_router(analyze_router)
     return application
 
 
