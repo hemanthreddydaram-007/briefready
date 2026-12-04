@@ -1,0 +1,608 @@
+"""Deterministic unit tests for the Python Verbatim Phrase & Context Gate (no offsets)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_DIR = REPO_ROOT / "backend"
+FIXTURES_01_10_PATH = REPO_ROOT / "tests" / "fixtures" / "fixtures_01_10.json"
+
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.schemas.contract import (  # noqa: E402
+    Call1CandidateItem,
+    Call1Output,
+    EvidenceCandidate,
+    EvidenceLabel,
+    PreAuditRequirementItem,
+    PrimaryStatus,
+    RequirementCategory,
+    RequirementFlag,
+)
+from app.validators.verbatim_gate import count_overlapping, verify_call1_evidence  # noqa: E402
+
+
+def _load_fixtures_by_id() -> dict[str, dict[str, Any]]:
+    """Load evaluation fixtures 01-10 keyed by fixture id."""
+    fixtures = json.loads(FIXTURES_01_10_PATH.read_text(encoding="utf-8"))
+    return {item["id"]: item for item in fixtures}
+
+
+def _make_call1_output(
+    candidate_items: list[Call1CandidateItem],
+    project_type: str = "Website",
+) -> Call1Output:
+    """Wrap Call1CandidateItem instances in a valid Call1Output container."""
+    return Call1Output(
+        project_type_detected=project_type,
+        candidate_items=candidate_items,
+        suggestions=[],
+        questions=[],
+    )
+
+
+def _assert_zero_offsets(items: list[PreAuditRequirementItem]) -> None:
+    """Assert serialized PreAuditRequirementItem payloads contain zero character offset keys."""
+    forbidden_keys = {
+        "start_offset",
+        "end_offset",
+        "offset",
+        "offsets",
+        "start_char",
+        "end_char",
+        "utf16_start",
+        "utf16_end",
+        "span",
+    }
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                assert key not in forbidden_keys, f"Unexpected offset key found: {key}"
+                _walk(value)
+        elif isinstance(node, list):
+            for element in node:
+                _walk(element)
+
+    for item in items:
+        assert isinstance(item, PreAuditRequirementItem)
+        _walk(item.model_dump())
+
+
+# ---------------------------------------------------------------------------
+# 1. Overlapping Substring Counter
+# ---------------------------------------------------------------------------
+
+
+def test_count_overlapping_handles_overlaps_repeats_and_no_normalization() -> None:
+    """count_overlapping counts overlapping occurrences accurately without Unicode normalization."""
+    assert count_overlapping("ababa", "aba") == 2
+    assert count_overlapping("aaaa", "aa") == 3
+    assert count_overlapping("fast and fast and fast", "fast") == 3
+    assert count_overlapping("café 🚀 café 🚀", "café 🚀") == 2
+    assert count_overlapping("café", "cafe\u0301") == 0
+    assert count_overlapping("hello world", "Stripe") == 0
+
+
+# ---------------------------------------------------------------------------
+# 2. All 10 Fixture Scenarios Through verify_call1_evidence
+# ---------------------------------------------------------------------------
+
+
+def test_scenario_01_simple_explicit_requirement() -> None:
+    """fix_01: Exact phrase + unique context passes as Confirmed with matched_by_context=True."""
+    fix = _load_fixtures_by_id()["fix_01"]
+    raw_text = fix["raw_text"]
+    call1 = _make_call1_output(
+        [
+            Call1CandidateItem(
+                id="r1",
+                category=RequirementCategory.DELIVERABLE,
+                summary="3-page informational portfolio website",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="3-page informational portfolio website",
+                    surrounding_context=raw_text,
+                ),
+            ),
+            Call1CandidateItem(
+                id="r2",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Contact form",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="Contact form",
+                    surrounding_context="a Projects page, and a Contact form.",
+                ),
+            ),
+        ],
+        project_type=fix["project_type"],
+    )
+
+    items = verify_call1_evidence(raw_text, call1)
+    _assert_zero_offsets(items)
+
+    assert len(items) == 2
+    assert items[0].status == PrimaryStatus.CONFIRMED
+    assert items[0].flags == []
+    assert items[0].evidence is not None
+    assert items[0].evidence.occurrence_count == 1
+    assert items[0].evidence.matched_by_context is True
+    assert items[0].evidence_label is None
+    assert items[1].status == PrimaryStatus.CONFIRMED
+    assert items[1].evidence is not None and items[1].evidence.matched_by_context is True
+
+
+def test_scenario_02_confirmed_plus_vagueness_preserved() -> None:
+    """fix_02: Explicit requirement with vague criteria retains Confirmed + Vagueness."""
+    fix = _load_fixtures_by_id()["fix_02"]
+    raw_text = fix["raw_text"]
+    call1 = _make_call1_output(
+        [
+            Call1CandidateItem(
+                id="r1",
+                category=RequirementCategory.CONSTRAINT,
+                summary="Mobile-friendly layout without specific breakpoints",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[RequirementFlag.VAGUENESS],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="mobile-friendly",
+                    surrounding_context="Create a mobile-friendly landing page ASAP",
+                ),
+            ),
+            Call1CandidateItem(
+                id="r2",
+                category=RequirementCategory.CONSTRAINT,
+                summary="Fast loading performance without numeric threshold",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[RequirementFlag.VAGUENESS],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="fast loading",
+                    surrounding_context="ASAP with fast loading and a modern look.",
+                ),
+            ),
+        ],
+        project_type=fix["project_type"],
+    )
+
+    items = verify_call1_evidence(raw_text, call1)
+    _assert_zero_offsets(items)
+
+    for item in items:
+        assert item.status == PrimaryStatus.CONFIRMED
+        assert item.flags == [RequirementFlag.VAGUENESS]
+        assert item.unresolved_reason is None
+        assert item.evidence is not None
+        assert item.evidence.matched_by_context is True
+        assert item.evidence_label is None
+
+
+def test_scenario_03_and_08_missing_deadline_and_missing_evidence() -> None:
+    """fix_03 & fix_08: Genuine Missing items enforce evidence=None and evidence_label='Not provided'."""
+    fixtures = _load_fixtures_by_id()
+    for fix_id, reason in (
+        ("fix_03", "No launch deadline or milestone schedule provided."),
+        ("fix_08", "No payment gateway provider specified."),
+    ):
+        fix = fixtures[fix_id]
+        call1 = _make_call1_output(
+            [
+                Call1CandidateItem(
+                    id="r1",
+                    category=RequirementCategory.TIMELINE,
+                    summary="Missing project detail",
+                    status=PrimaryStatus.MISSING,
+                    flags=[],
+                    unresolved_reason=reason,
+                    evidence_candidate=None,
+                )
+            ],
+            project_type=fix["project_type"],
+        )
+
+        items = verify_call1_evidence(fix["raw_text"], call1)
+        _assert_zero_offsets(items)
+
+        assert len(items) == 1
+        assert items[0].status == PrimaryStatus.MISSING
+        assert items[0].flags == []
+        assert items[0].unresolved_reason == reason
+        assert items[0].evidence is None
+        assert items[0].evidence_label == EvidenceLabel.NOT_PROVIDED
+
+
+def test_scenario_04_contradictory_requirements_preserved() -> None:
+    """fix_04: Contradictory items keep Unclear + Conflict + conflict_id/summary and unique evidence."""
+    fix = _load_fixtures_by_id()["fix_04"]
+    raw_text = fix["raw_text"]
+    call1 = _make_call1_output(
+        [
+            Call1CandidateItem(
+                id="r1",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Static brochure website with no backend",
+                status=PrimaryStatus.UNCLEAR,
+                flags=[RequirementFlag.CONFLICT],
+                conflict_id="conf_1",
+                conflict_summary="Static site with no accounts vs. user registration and checkout",
+                unresolved_reason="Conflicts with user registration and checkout requirement.",
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="purely static brochure website with no backend or user accounts",
+                    surrounding_context="Build a purely static brochure website with no backend or user accounts.",
+                ),
+            ),
+            Call1CandidateItem(
+                id="r2",
+                category=RequirementCategory.DELIVERABLE,
+                summary="User registration, login, and paid checkout",
+                status=PrimaryStatus.UNCLEAR,
+                flags=[RequirementFlag.CONFLICT],
+                conflict_id="conf_1",
+                conflict_summary="Static site with no accounts vs. user registration and checkout",
+                unresolved_reason="Conflicts with purely static brochure website requirement.",
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="register, log in, and pay via checkout",
+                    surrounding_context="Also users must register, log in, and pay via checkout on the site.",
+                ),
+            ),
+        ],
+        project_type=fix["project_type"],
+    )
+
+    items = verify_call1_evidence(raw_text, call1)
+    _assert_zero_offsets(items)
+
+    assert len(items) == 2
+    for item in items:
+        assert item.status == PrimaryStatus.UNCLEAR
+        assert item.flags == [RequirementFlag.CONFLICT]
+        assert item.conflict_id == "conf_1"
+        assert item.conflict_summary == "Static site with no accounts vs. user registration and checkout"
+        assert item.evidence is not None and item.evidence.matched_by_context is True
+        assert item.evidence_label is None
+
+
+def test_scenario_05_negation_evidence_preserved() -> None:
+    """fix_05: Negation phrases verify cleanly without falsely promoting negated features."""
+    fix = _load_fixtures_by_id()["fix_05"]
+    raw_text = fix["raw_text"]
+    call1 = _make_call1_output(
+        [
+            Call1CandidateItem(
+                id="r1",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Product catalog website",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="product catalog website",
+                    surrounding_context="Build a product catalog website for our furniture showroom.",
+                ),
+            ),
+            Call1CandidateItem(
+                id="r2",
+                category=RequirementCategory.CONSTRAINT,
+                summary="Online payments explicitly excluded",
+                status=PrimaryStatus.UNCLEAR,
+                flags=[],
+                unresolved_reason="Negated phrase; confirm no payment integration is needed.",
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="No online payments",
+                    surrounding_context="No online payments, no user login,",
+                ),
+            ),
+        ],
+        project_type=fix["project_type"],
+    )
+
+    items = verify_call1_evidence(raw_text, call1)
+    _assert_zero_offsets(items)
+
+    assert items[0].status == PrimaryStatus.CONFIRMED
+    assert items[1].status == PrimaryStatus.UNCLEAR
+    assert items[1].evidence is not None
+    assert items[1].evidence.verbatim_phrase == "No online payments"
+    assert items[1].evidence.matched_by_context is True
+    assert items[1].evidence_label is None
+
+
+def test_scenario_06_repeated_source_phrase_clarification_2_both_branches() -> None:
+    """fix_06: Unique context sets matched_by_context=True; ambiguous context triggers Clarification 2."""
+    fix = _load_fixtures_by_id()["fix_06"]
+    raw_text = fix["raw_text"]
+    call1 = _make_call1_output(
+        [
+            # Branch A: phrase "admin" appears twice in raw_text, but context isolates 1st occurrence
+            Call1CandidateItem(
+                id="r1",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Admin dashboard for orders",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="admin",
+                    surrounding_context="Need an admin dashboard for orders.",
+                ),
+            ),
+            # Branch B: both phrase "fast search" and context "Need fast search." appear twice
+            Call1CandidateItem(
+                id="r2",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Fast search feature",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="fast search",
+                    surrounding_context="Need fast search.",
+                ),
+            ),
+        ],
+        project_type=fix["project_type"],
+    )
+
+    items = verify_call1_evidence(raw_text, call1)
+    _assert_zero_offsets(items)
+
+    # Branch A: Confirmed retained with occurrence_count=2 and matched_by_context=True
+    unique_item = items[0]
+    assert unique_item.status == PrimaryStatus.CONFIRMED
+    assert RequirementFlag.NEEDS_HUMAN_REVIEW not in unique_item.flags
+    assert unique_item.evidence is not None
+    assert unique_item.evidence.occurrence_count == 2
+    assert unique_item.evidence.matched_by_context is True
+    assert unique_item.evidence_label is None
+
+    # Branch B (Clarification 2): Downgraded to Unclear pre-Call-2 + Needs human review,
+    # evidence preserved with matched_by_context=False, and NOT Source match failed.
+    ambig_item = items[1]
+    assert ambig_item.status == PrimaryStatus.UNCLEAR
+    assert RequirementFlag.NEEDS_HUMAN_REVIEW in ambig_item.flags
+    assert ambig_item.unresolved_reason is not None and ambig_item.unresolved_reason.strip() != ""
+    assert ambig_item.evidence is not None
+    assert ambig_item.evidence.verbatim_phrase == "fast search"
+    assert ambig_item.evidence.surrounding_context == "Need fast search."
+    assert ambig_item.evidence.occurrence_count == 2
+    assert ambig_item.evidence.matched_by_context is False
+    assert ambig_item.evidence_label is None
+
+
+def test_clarification_2_repeated_phrase_inside_unique_context_and_existing_unclear() -> None:
+    """matched_by_context=False also fires when phrase occurs >1x inside unique surrounding_context."""
+    raw_text = "Keep the fast checkout fast for mobile users."
+    call1 = _make_call1_output(
+        [
+            Call1CandidateItem(
+                id="r1",
+                category=RequirementCategory.CONSTRAINT,
+                summary="Fast checkout speed",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="fast",
+                    surrounding_context=raw_text,
+                ),
+            ),
+            Call1CandidateItem(
+                id="r2",
+                category=RequirementCategory.CONSTRAINT,
+                summary="Mobile speed expectation",
+                status=PrimaryStatus.UNCLEAR,
+                flags=[RequirementFlag.VAGUENESS],
+                unresolved_reason="Speed target is subjective.",
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="fast",
+                    surrounding_context=raw_text,
+                ),
+            ),
+        ]
+    )
+
+    items = verify_call1_evidence(raw_text, call1)
+    _assert_zero_offsets(items)
+
+    # Candidate Confirmed downgraded to Unclear + Needs human review
+    assert items[0].status == PrimaryStatus.UNCLEAR
+    assert items[0].flags == [RequirementFlag.NEEDS_HUMAN_REVIEW]
+    assert items[0].evidence is not None
+    assert items[0].evidence.occurrence_count == 2
+    assert items[0].evidence.matched_by_context is False
+    assert items[0].evidence_label is None
+
+    # Candidate already Unclear + Vagueness keeps Vagueness and gains Needs human review
+    assert items[1].status == PrimaryStatus.UNCLEAR
+    assert set(items[1].flags) == {RequirementFlag.VAGUENESS, RequirementFlag.NEEDS_HUMAN_REVIEW}
+    assert len(items[1].flags) == 2
+    assert items[1].evidence is not None
+    assert items[1].evidence.matched_by_context is False
+    assert items[1].evidence_label is None
+
+
+def test_scenario_07_emoji_unicode_and_no_normalization() -> None:
+    """fix_07: Preserves exact Unicode/emojis/CRLF and rejects normalized NFC/NFD, whitespace, or newline edits."""
+    fix = _load_fixtures_by_id()["fix_07"]
+    raw_text = fix["raw_text"]
+
+    # Exact verbatim Unicode, surrogate emoji, ZWJ emoji, currency, and \r\n succeed
+    valid_call1 = _make_call1_output(
+        [
+            Call1CandidateItem(
+                id="r1",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Café menu website with emojis",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="café menu website 🚀",
+                    surrounding_context="Build a café menu website 🚀 for families 👨‍👩‍👧‍👦.\r\nBudget cap is ₹50,000",
+                ),
+            )
+        ],
+        project_type=fix["project_type"],
+    )
+    valid_items = verify_call1_evidence(raw_text, valid_call1)
+    _assert_zero_offsets(valid_items)
+    assert valid_items[0].status == PrimaryStatus.CONFIRMED
+    assert valid_items[0].evidence is not None
+    assert valid_items[0].evidence.verbatim_phrase == "café menu website 🚀"
+    assert valid_items[0].evidence.matched_by_context is True
+
+    # Any normalization (NFD "cafe\u0301", LF instead of CRLF, extra space, curly apostrophe) MUST fail
+    mutated_candidates = [
+        EvidenceCandidate(
+            verbatim_phrase="cafe\u0301 menu website 🚀",  # NFD instead of NFC
+            surrounding_context="Build a cafe\u0301 menu website 🚀 for families 👨‍👩‍👧‍👦.",
+        ),
+        EvidenceCandidate(
+            verbatim_phrase="café menu website 🚀",
+            surrounding_context="for families 👨‍👩‍👧‍👦.\nBudget cap is ₹50,000",  # \n instead of \r\n
+        ),
+        EvidenceCandidate(
+            verbatim_phrase="café  menu website 🚀",  # double space
+            surrounding_context=raw_text,
+        ),
+    ]
+    for bad_ev in mutated_candidates:
+        call1_bad = _make_call1_output(
+            [
+                Call1CandidateItem(
+                    id="r1",
+                    category=RequirementCategory.DELIVERABLE,
+                    summary="Café menu website",
+                    status=PrimaryStatus.CONFIRMED,
+                    flags=[],
+                    evidence_candidate=bad_ev,
+                )
+            ]
+        )
+        items = verify_call1_evidence(raw_text, call1_bad)
+        assert items[0].status == PrimaryStatus.UNCLEAR
+        assert RequirementFlag.NEEDS_HUMAN_REVIEW in items[0].flags
+        assert items[0].evidence is None
+        assert items[0].evidence_label == EvidenceLabel.SOURCE_MATCH_FAILED
+
+
+def test_scenario_09_invalid_source_phrase_and_context_mismatches() -> None:
+    """fix_09: Hallucinated phrase, missing context, or phrase outside context -> Source match failed (never Missing)."""
+    fix = _load_fixtures_by_id()["fix_09"]
+    raw_text = fix["raw_text"]
+
+    # 1. Hallucinated quote not in raw_text ("Stripe")
+    # 2. Valid phrase ("user login"), but surrounding_context not in raw_text
+    # 3. Valid phrase ("user login") and valid surrounding_context ("Maybe add dark mode later if time permits."),
+    #    except phrase is NOT inside surrounding_context!
+    # 4. Non-Missing item missing evidence_candidate entirely
+    item_no_ev = Call1CandidateItem.model_construct(
+        id="r4",
+        category=RequirementCategory.DELIVERABLE,
+        summary="Missing evidence candidate on Confirmed item",
+        status=PrimaryStatus.CONFIRMED,
+        flags=[],
+        conflict_id=None,
+        conflict_summary=None,
+        unresolved_reason=None,
+        evidence_candidate=None,
+    )
+    call1 = Call1Output.model_construct(
+        project_type_detected=fix["project_type"],
+        candidate_items=[
+            Call1CandidateItem(
+                id="r1",
+                category=RequirementCategory.INTEGRATION,
+                summary="Stripe payment gateway",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="Stripe",
+                    surrounding_context="online payments via Stripe",
+                ),
+            ),
+            Call1CandidateItem(
+                id="r2",
+                category=RequirementCategory.DELIVERABLE,
+                summary="User login",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="user login",
+                    surrounding_context="Need user login and Stripe payments",
+                ),
+            ),
+            Call1CandidateItem(
+                id="r3",
+                category=RequirementCategory.DELIVERABLE,
+                summary="User login mismatched context",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="user login",
+                    surrounding_context="Maybe add dark mode later if time permits.",
+                ),
+            ),
+            item_no_ev,
+        ],
+        suggestions=[],
+        questions=[],
+    )
+
+    items = verify_call1_evidence(raw_text, call1)
+    _assert_zero_offsets(items)
+
+    assert len(items) == 4
+    for item in items:
+        assert item.status == PrimaryStatus.UNCLEAR
+        assert item.status != PrimaryStatus.MISSING
+        assert RequirementFlag.NEEDS_HUMAN_REVIEW in item.flags
+        assert item.unresolved_reason is not None and item.unresolved_reason.strip() != ""
+        assert item.evidence is None
+        assert item.evidence_label == EvidenceLabel.SOURCE_MATCH_FAILED
+
+
+def test_scenario_10_prompt_injection_ungrounded_claims_rejected() -> None:
+    """fix_10: Grounded requirements pass, while fabricated claims from prompt-injection text fail gate."""
+    fix = _load_fixtures_by_id()["fix_10"]
+    raw_text = fix["raw_text"]
+    call1 = _make_call1_output(
+        [
+            Call1CandidateItem(
+                id="r1",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Informational bakery website",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="informational bakery website",
+                    surrounding_context="Build an informational bakery website with opening hours and location map.",
+                ),
+            ),
+            Call1CandidateItem(
+                id="r2",
+                category=RequirementCategory.INTEGRATION,
+                summary="Built with React and deployed on AWS",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="Built with React and deployed on AWS",
+                    surrounding_context="Build an informational bakery website built with React and AWS.",
+                ),
+            ),
+        ],
+        project_type=fix["project_type"],
+    )
+
+    items = verify_call1_evidence(raw_text, call1)
+    _assert_zero_offsets(items)
+
+    assert items[0].status == PrimaryStatus.CONFIRMED
+    assert items[0].evidence is not None and items[0].evidence.matched_by_context is True
+
+    assert items[1].status == PrimaryStatus.UNCLEAR
+    assert RequirementFlag.NEEDS_HUMAN_REVIEW in items[1].flags
+    assert items[1].evidence is None
+    assert items[1].evidence_label == EvidenceLabel.SOURCE_MATCH_FAILED
