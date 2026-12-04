@@ -104,6 +104,13 @@ class BriefEntryMarker(str, Enum):
     UNVERIFIED_PENDING_AUDIT = "Unverified \u2014 pending semantic audit"
 
 
+class Call2Decision(str, Enum):
+    """Downgrade-only semantic audit decisions allowed for Gemini Call 2."""
+
+    PASS = "PASS"
+    DOWNGRADE = "DOWNGRADE"
+
+
 class HealthResponse(StrictBaseModel):
     """Minimal stateless health-check response."""
 
@@ -399,6 +406,77 @@ class Call1Output(StrictBaseModel):
             self.suggestions,
             self.questions,
         )
+        return self
+
+
+class Call2ConflictPair(StrictBaseModel):
+    """Contradicting requirement group detected or confirmed by Gemini Call 2."""
+
+    item_ids: list[str] = Field(min_length=2)
+    conflict_id: str = Field(min_length=1)
+    conflict_summary: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_conflict_pair(self) -> "Call2ConflictPair":
+        if self.conflict_id.strip() == "":
+            raise ValueError("conflict_id must be non-empty.")
+        if self.conflict_summary.strip() == "":
+            raise ValueError("conflict_summary must be non-empty.")
+        if any(item_id.strip() == "" for item_id in self.item_ids):
+            raise ValueError("conflict_pairs item_ids must be non-empty.")
+        if len(set(self.item_ids)) != len(self.item_ids):
+            raise ValueError("conflict_pairs item_ids must be unique within a pair.")
+        return self
+
+
+class Call2ItemAudit(StrictBaseModel):
+    """Per-item semantic audit verdict produced by Gemini Call 2."""
+
+    item_id: str = Field(min_length=1)
+    decision: Call2Decision
+    reason: str = Field(min_length=1, max_length=500)
+    conflict_id: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_item_audit(self) -> "Call2ItemAudit":
+        if self.item_id.strip() == "":
+            raise ValueError("audit item_id must be non-empty.")
+        stripped_reason = self.reason.strip()
+        if not stripped_reason:
+            raise ValueError("audit reason must be non-empty.")
+        self.reason = stripped_reason
+        if self.conflict_id is not None:
+            if self.conflict_id.strip() == "":
+                raise ValueError("audit conflict_id must be non-empty when provided.")
+            if self.decision != Call2Decision.DOWNGRADE:
+                raise ValueError("audit with conflict_id must use decision DOWNGRADE.")
+        return self
+
+
+class Call2AuditOutput(StrictBaseModel):
+    """Structured output contract expected from Gemini Call 2."""
+
+    audits: list[Call2ItemAudit] = Field(default_factory=list)
+    conflict_pairs: list[Call2ConflictPair] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_audit_output(self) -> "Call2AuditOutput":
+        audit_ids = [audit.item_id for audit in self.audits]
+        if len(audit_ids) != len(set(audit_ids)):
+            raise ValueError("Call2AuditOutput audits must not contain duplicate item_id values.")
+
+        pair_ids = [pair.conflict_id for pair in self.conflict_pairs]
+        if len(pair_ids) != len(set(pair_ids)):
+            raise ValueError("Call2AuditOutput conflict_pairs must have unique conflict_id values.")
+
+        pairs_by_id = {pair.conflict_id: pair for pair in self.conflict_pairs}
+        for audit in self.audits:
+            if audit.conflict_id is not None:
+                pair = pairs_by_id.get(audit.conflict_id)
+                if pair is None or audit.item_id not in pair.item_ids:
+                    raise ValueError(
+                        f"Audit for {audit.item_id} references unknown or mismatched conflict_id {audit.conflict_id}."
+                    )
         return self
 
 
