@@ -698,3 +698,146 @@ def test_gemini_client_missing_api_key_or_model_fails_cleanly_without_secret_lea
     combined = f"{no_model_exc.value}\n{caplog.text}"
     assert FAKE_GEMINI_API_KEY not in combined
     assert VALID_TEST_HMAC_SECRET not in combined
+
+
+# ---------------------------------------------------------------------------
+# 5. Phase 3B Gemini Structured-Output Compatibility & Strict Gate Tests
+# ---------------------------------------------------------------------------
+
+
+def _assert_no_stripped_keys(node: Any) -> None:
+    forbidden = {
+        "additionalProperties",
+        "minItems",
+        "maxItems",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "format",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "title",
+        "description",
+        "default",
+        "const",
+    }
+    if isinstance(node, list):
+        for item in node:
+            _assert_no_stripped_keys(item)
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            assert key not in forbidden, f"Unexpected stripped schema key {key!r} present"
+            _assert_no_stripped_keys(value)
+
+
+def test_gemini_compatible_schema_strips_fsm_constraints_and_preserves_enums() -> None:
+    """build_gemini_compatible_json_schema strips unsupported/heavy keys while preserving enums/required."""
+    from app.schemas.contract import Call2AuditOutput
+    from app.services.gemini_client import build_gemini_compatible_json_schema
+
+    for model_cls in (Call1Output, Call2AuditOutput):
+        sanitized = build_gemini_compatible_json_schema(model_cls)
+        _assert_no_stripped_keys(sanitized)
+
+    call1_schema = build_gemini_compatible_json_schema(Call1Output)
+    assert call1_schema["required"] == ["project_type_detected", "candidate_items"]
+    assert call1_schema["$defs"]["PrimaryStatus"]["enum"] == ["Confirmed", "Unclear", "Missing"]
+    assert call1_schema["$defs"]["SuggestionItem"]["properties"]["label"]["enum"] == [
+        "Suggestion \u2014 not client-confirmed"
+    ]
+
+    # Verify GeminiClient sends response_json_schema and never response_schema=StrictBaseModel
+    payload_json = json.dumps(_valid_call1_payload_dict())
+    fake_sdk = _FakeSDKClient(lambda attempt, *args, **kwargs: SimpleNamespace(text=payload_json))
+    client = GeminiClient(_make_settings(), sdk_client=fake_sdk, max_attempts=1)
+    client.generate_structured("sys", "user", response_schema=Call1Output, model_id="gemini-3.5-flash-lite")
+
+    sent_config = fake_sdk.models.calls[0]["kwargs"]["config"]
+    assert getattr(sent_config, "response_schema", None) is None
+    assert getattr(sent_config, "response_json_schema", None) == call1_schema
+    assert getattr(sent_config, "response_mime_type", None) == "application/json"
+
+
+def test_gemini_client_schema_400_falls_back_to_json_mime_mode_and_validates_strictly() -> None:
+    """HTTP 400 constrained-schema rejection falls back once to JSON MIME mode with strict Pydantic validation."""
+
+    class _SchemaConstraint400Error(Exception):
+        def __init__(self) -> None:
+            super().__init__(
+                "400 INVALID_ARGUMENT: The specified schema produces a constraint that has too many states for serving."
+            )
+            self.code = 400
+            self.status_code = 400
+
+    valid_json = json.dumps(_valid_call1_payload_dict())
+
+    def handler(attempt: int, *args: Any, **kwargs: Any) -> Any:
+        if attempt == 1:
+            raise _SchemaConstraint400Error()
+        return SimpleNamespace(text=valid_json)
+
+    fake_sdk = _FakeSDKClient(handler)
+    sleeps: list[float] = []
+    client = GeminiClient(_make_settings(), sdk_client=fake_sdk, sleep_fn=sleeps.append, max_attempts=2)
+
+    parsed, _ = client.generate_structured(
+        "sys", "user", response_schema=Call1Output, model_id="gemini-3.5-flash-lite"
+    )
+    assert isinstance(parsed, Call1Output)
+    assert len(fake_sdk.models.calls) == 2
+    assert getattr(fake_sdk.models.calls[0]["kwargs"]["config"], "response_json_schema", None) is not None
+    assert getattr(fake_sdk.models.calls[1]["kwargs"]["config"], "response_json_schema", None) is None
+    assert getattr(fake_sdk.models.calls[1]["kwargs"]["config"], "response_mime_type", None) == "application/json"
+
+
+def test_call1_strict_pydantic_rejects_missing_fields_bad_enums_and_oversized_arrays() -> None:
+    """Stripping generation constraints never weakens server-side Call1Output validation or verbatim gate."""
+    from app.validators.verbatim_gate import verify_call1_evidence
+
+    base = _valid_call1_payload_dict()
+
+    # 1. Missing required field
+    missing_field = {k: v for k, v in base.items() if k != "candidate_items"}
+    # 2. Invalid enum
+    bad_enum = json.loads(json.dumps(base))
+    bad_enum["candidate_items"][0]["status"] = "Approved"
+    # 3. Oversized candidate_items array (> 60)
+    oversized = json.loads(json.dumps(base))
+    oversized["candidate_items"] = [
+        {
+            **base["candidate_items"][0],
+            "id": f"r{idx}",
+        }
+        for idx in range(1, 62)
+    ]
+
+    for invalid_payload in (missing_field, bad_enum, oversized):
+        fake_sdk = _FakeSDKClient(
+            lambda attempt, *args, payload=invalid_payload, **kwargs: SimpleNamespace(
+                text=json.dumps(payload)
+            )
+        )
+        client = GeminiClient(_make_settings(), sdk_client=fake_sdk, max_attempts=1)
+        with pytest.raises(GeminiServiceError) as exc_info:
+            client.generate_structured(
+                "sys", "user", response_schema=Call1Output, model_id="gemini-3.5-flash-lite"
+            )
+        assert _error_code_value(exc_info.value) == "LLM_INVALID_OUTPUT"
+
+    # 4. Invalid evidence quotation is caught deterministically by verify_call1_evidence
+    fabricated = json.loads(json.dumps(base))
+    fabricated["candidate_items"][0]["status"] = "Confirmed"
+    fabricated["candidate_items"][0]["unresolved_reason"] = None
+    fabricated["candidate_items"][0]["evidence_candidate"] = {
+        "verbatim_phrase": "fabricated non-existent quote",
+        "surrounding_context": "fabricated non-existent quote in text",
+    }
+    validated = Call1Output.model_validate(fabricated)
+    pre_items = verify_call1_evidence("Create a mobile-friendly landing page ASAP.", validated)
+    assert pre_items[0].status.value == "Unclear"
+    assert pre_items[0].evidence is None
+    assert pre_items[0].evidence_label is not None
+    assert pre_items[0].evidence_label.value == "Source match failed"

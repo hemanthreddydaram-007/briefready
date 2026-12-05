@@ -111,14 +111,24 @@ class _DualCallFakeModels:
 
     def generate_content(self, *args: Any, **kwargs: Any) -> Any:
         config = kwargs.get("config")
-        schema = getattr(config, "response_schema", None)
-        if schema is Call1Output:
+        assert getattr(config, "response_schema", None) is None
+        json_schema = getattr(config, "response_json_schema", None)
+        props = json_schema.get("properties", {}) if isinstance(json_schema, dict) else {}
+        if "candidate_items" in props:
             self.call1_calls.append({"args": args, "kwargs": kwargs})
             return self._call1_handler(len(self.call1_calls), *args, **kwargs)
-        if schema is Call2AuditOutput:
+        if "audits" in props:
             self.call2_calls.append({"args": args, "kwargs": kwargs})
             return self._call2_handler(len(self.call2_calls), *args, **kwargs)
-        raise AssertionError(f"Unexpected response_schema passed to GeminiClient: {schema!r}")
+
+        sys_inst = str(getattr(config, "system_instruction", "") or "")
+        if "Call 1" in sys_inst:
+            self.call1_calls.append({"args": args, "kwargs": kwargs})
+            return self._call1_handler(len(self.call1_calls), *args, **kwargs)
+        if "Call 2" in sys_inst:
+            self.call2_calls.append({"args": args, "kwargs": kwargs})
+            return self._call2_handler(len(self.call2_calls), *args, **kwargs)
+        raise AssertionError(f"Unexpected Gemini config passed to GeminiClient: {config!r}")
 
 
 class _DualCallFakeSDK:

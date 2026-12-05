@@ -20,6 +20,70 @@ MAX_ALLOWED_ATTEMPTS = 2
 DEFAULT_RETRY_DELAY_SECONDS = 0.25
 MAX_RETRY_DELAY_SECONDS = 1.0
 
+_GEMINI_STRIPPED_SCHEMA_KEYS: frozenset[str] = frozenset(
+    {
+        "additionalProperties",
+        "minItems",
+        "maxItems",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "format",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "title",
+        "description",
+        "default",
+    }
+)
+
+
+def _sanitize_json_schema_node(node: Any) -> Any:
+    """Recursively strip heavy/unsupported schema keywords for Gemini FSM serving."""
+    if isinstance(node, list):
+        return [_sanitize_json_schema_node(item) for item in node]
+    if isinstance(node, dict):
+        sanitized: dict[str, Any] = {}
+        for key, value in node.items():
+            if key in _GEMINI_STRIPPED_SCHEMA_KEYS:
+                continue
+            if key == "const":
+                sanitized["enum"] = [value]
+                continue
+            sanitized[key] = _sanitize_json_schema_node(value)
+        return sanitized
+    return node
+
+
+def build_gemini_compatible_json_schema(schema_model: type[BaseModel]) -> dict[str, Any]:
+    """Build a Gemini-compatible JSON Schema while preserving Pydantic as the strict validator."""
+    raw_schema = schema_model.model_json_schema()
+    sanitized = _sanitize_json_schema_node(raw_schema)
+    if not isinstance(sanitized, dict):
+        raise ValueError("Sanitized JSON schema must be a JSON object.")
+    return sanitized
+
+
+def _is_schema_constraint_error(exc: Exception) -> bool:
+    """Return True if an HTTP 400 provider error indicates constrained-schema rejection."""
+    if _extract_status_code(exc) != 400:
+        return False
+    lowered = str(exc).lower()
+    return any(
+        token in lowered
+        for token in (
+            "response_schema",
+            "response_json_schema",
+            "additional_properties",
+            "too many states",
+            "constraint",
+            "schema",
+        )
+    )
+
 
 class GeminiServiceError(Exception):
     """Normalized, secret-safe error raised by GeminiClient."""
@@ -165,13 +229,8 @@ class GeminiClient:
 
         timeout_ms = max(1, int(round(self._settings.gemini_timeout_seconds * 1000)))
         http_options = types.HttpOptions(timeout=timeout_ms)
-        config = types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            response_mime_type="application/json",
-            response_schema=response_schema,
-            temperature=0.1,
-            http_options=http_options,
-        )
+        sanitized_json_schema = build_gemini_compatible_json_schema(response_schema)
+        use_json_schema = True
         client = (
             self._sdk_client
             if self._sdk_client is not None
@@ -183,6 +242,16 @@ class GeminiClient:
 
         for attempt in range(1, self._max_attempts + 1):
             should_retry = False
+            config_kwargs: dict[str, Any] = {
+                "system_instruction": system_instruction,
+                "response_mime_type": "application/json",
+                "temperature": 0.1,
+                "http_options": http_options,
+            }
+            if use_json_schema:
+                config_kwargs["response_json_schema"] = sanitized_json_schema
+            config = types.GenerateContentConfig(**config_kwargs)
+
             try:
                 response = client.models.generate_content(
                     model=resolved_model,
@@ -190,7 +259,17 @@ class GeminiClient:
                     config=config,
                 )
             except genai_errors.APIError as exc:
-                last_error, should_retry = _map_api_error(exc)
+                if use_json_schema and _is_schema_constraint_error(exc):
+                    use_json_schema = False
+                    last_error = GeminiServiceError(
+                        code=ErrorCode.LLM_INVALID_OUTPUT,
+                        status_code=502,
+                        message="The analysis service rejected the structured schema constraint. Please retry.",
+                        retryable=True,
+                    )
+                    should_retry = True
+                else:
+                    last_error, should_retry = _map_api_error(exc)
             except (TimeoutError, httpx.TimeoutException):
                 last_error = GeminiServiceError(
                     code=ErrorCode.LLM_TIMEOUT,
@@ -216,7 +295,16 @@ class GeminiClient:
                 )
                 should_retry = True
             except Exception as exc:
-                if _extract_status_code(exc) is not None:
+                if use_json_schema and _is_schema_constraint_error(exc):
+                    use_json_schema = False
+                    last_error = GeminiServiceError(
+                        code=ErrorCode.LLM_INVALID_OUTPUT,
+                        status_code=502,
+                        message="The analysis service rejected the structured schema constraint. Please retry.",
+                        retryable=True,
+                    )
+                    should_retry = True
+                elif _extract_status_code(exc) is not None:
                     last_error, should_retry = _map_api_error(exc)
                 else:
                     last_error = GeminiServiceError(
