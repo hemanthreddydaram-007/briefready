@@ -10,7 +10,7 @@ const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:
   "",
 );
 
-const DEFAULT_HEALTH_TIMEOUT_MS = 25000;
+const DEFAULT_HEALTH_TIMEOUT_MS = 60000;
 export const DEFAULT_ANALYZE_TIMEOUT_MS = 45000;
 
 export interface ApiClientErrorOptions {

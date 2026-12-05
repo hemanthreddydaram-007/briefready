@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: briefready-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: GEMINI_CALL1_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_CALL2_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_TIMEOUT_SECONDS
+        value: "25"
+      - key: MAX_REQUEST_BODY_BYTES
+        value: "262144"
+      - key: RETRY_SNAPSHOT_TTL_SECONDS
+        value: "900"
+      - key: RETRY_MAX_ATTEMPTS_PER_SNAPSHOT
+        value: "5"
+      - key: RETRY_RATE_LIMIT_WINDOW_SECONDS
+        value: "900"
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: RETRY_SNAPSHOT_HMAC_SECRET
+        sync: false
