@@ -8,14 +8,16 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  FREELANCER_REVIEW_LABEL,
+  getEffectiveItemText,
+} from "@/lib/copy/formatBriefForClipboard";
 import { cn } from "@/lib/utils";
 import type {
   ChecklistEntry,
   ChecklistState,
   ClientBriefEditState,
 } from "@/types/api";
-
-const FREELANCER_REVIEW_LABEL = "Freelancer-reviewed \u2014 client confirmation pending.";
 
 const CHECKLIST_STATE_STYLE_MAP: Record<
   ChecklistState,
@@ -82,6 +84,7 @@ export function ChecklistPanel({
               const isChecked = Boolean(checkedByItemId[entry.item_id]);
               const stateStyle = CHECKLIST_STATE_STYLE_MAP[entry.state];
               const editState = editsByItemId?.[entry.item_id];
+              const displayLabel = getEffectiveItemText(entry.label, editState);
 
               return (
                 <li
@@ -103,7 +106,7 @@ export function ChecklistPanel({
                           isChecked ? "text-muted-foreground line-through" : "text-foreground",
                         )}
                       >
-                        {entry.label}
+                        {displayLabel}
                       </span>
                     </span>
 

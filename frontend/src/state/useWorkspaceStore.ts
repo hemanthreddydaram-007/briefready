@@ -28,6 +28,7 @@ export interface WorkspaceStore {
   analysisState: AnalysisState;
   analysisError: string | null;
   analysisRetryable: boolean;
+  retryTerminalError: string | null;
   analysisResult: AnalyzeResponse | null;
   editsByItemId: Record<string, ClientBriefEditState>;
   checklistCheckedByItemId: Record<string, boolean>;
@@ -65,7 +66,51 @@ function toUserSafeAnalysisError(error: unknown): string {
   return "Analysis failed unexpectedly. Your input and edits are preserved.";
 }
 
-function mergeBriefEditsOnRetry(
+export interface RetryAuditErrorResolution {
+  isTerminal: boolean;
+  retryable: boolean;
+  message: string;
+}
+
+/**
+ * Classifies a failed Call 2 audit retry error, marking 410 SNAPSHOT_EXPIRED and
+ * 400 INVALID_RETRY_SNAPSHOT as terminal and guiding the user to run a fresh analysis.
+ */
+export function resolveRetryAuditError(error: unknown): RetryAuditErrorResolution {
+  if (error instanceof ApiClientError) {
+    const code = error.errorResponse?.error.code;
+    if (error.status === 410 || code === "SNAPSHOT_EXPIRED") {
+      return {
+        isTerminal: true,
+        retryable: false,
+        message:
+          "The semantic audit retry window has expired (410 SNAPSHOT_EXPIRED). Your draft and edits remain preserved; please run a fresh analysis.",
+      };
+    }
+    if (error.status === 400 || code === "INVALID_RETRY_SNAPSHOT") {
+      return {
+        isTerminal: true,
+        retryable: false,
+        message:
+          "The retry snapshot is invalid or no longer matches this request (400 INVALID_RETRY_SNAPSHOT). Your draft and edits remain preserved; please run a fresh analysis.",
+      };
+    }
+
+    return {
+      isTerminal: false,
+      retryable: error.retryable,
+      message: toUserSafeAnalysisError(error),
+    };
+  }
+
+  return {
+    isTerminal: false,
+    retryable: false,
+    message: toUserSafeAnalysisError(error),
+  };
+}
+
+export function mergeBriefEditsOnRetry(
   existingEdits: Record<string, ClientBriefEditState>,
   nextItems: RequirementItem[],
 ): Record<string, ClientBriefEditState> {
@@ -102,6 +147,7 @@ export function useWorkspaceStore(): WorkspaceStore {
   const [analysisState, setAnalysisState] = useState<AnalysisState>("idle");
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [analysisRetryable, setAnalysisRetryable] = useState<boolean>(false);
+  const [retryTerminalError, setRetryTerminalError] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<AnalyzeResponse | null>(null);
   const [editsByItemId, setEditsByItemId] = useState<Record<string, ClientBriefEditState>>({});
   const [checklistCheckedByItemId, setChecklistCheckedByItemId] = useState<Record<string, boolean>>(
@@ -113,6 +159,9 @@ export function useWorkspaceStore(): WorkspaceStore {
 
   const analysisResultRef = useRef<AnalyzeResponse | null>(analysisResult);
   analysisResultRef.current = analysisResult;
+
+  const retryTerminalErrorRef = useRef<string | null>(retryTerminalError);
+  retryTerminalErrorRef.current = retryTerminalError;
 
   const activeHealthRequestRef = useRef<number>(0);
   const healthAbortControllerRef = useRef<AbortController | null>(null);
@@ -216,6 +265,7 @@ export function useWorkspaceStore(): WorkspaceStore {
     setAnalysisState("analyzing");
     setAnalysisError(null);
     setAnalysisRetryable(false);
+    setRetryTerminalError(null);
 
     analysisWakingTimerRef.current = setTimeout(() => {
       if (activeAnalysisRequestRef.current !== requestId) {
@@ -260,6 +310,13 @@ export function useWorkspaceStore(): WorkspaceStore {
     const currentResult = analysisResultRef.current;
     const retrySnapshot = currentResult?.retry_snapshot ?? null;
 
+    if (retryTerminalErrorRef.current !== null) {
+      setAnalysisState("error");
+      setAnalysisError(retryTerminalErrorRef.current);
+      setAnalysisRetryable(false);
+      return;
+    }
+
     if (!retrySnapshot) {
       setAnalysisState("error");
       setAnalysisError("No retry snapshot is available to re-run semantic audit.");
@@ -292,13 +349,18 @@ export function useWorkspaceStore(): WorkspaceStore {
       setAnalysisState("ready");
       setAnalysisError(null);
       setAnalysisRetryable(false);
+      setRetryTerminalError(null);
     } catch (error: unknown) {
       if (activeAnalysisRequestRef.current !== requestId) {
         return;
       }
+      const resolved = resolveRetryAuditError(error);
       setAnalysisState("error");
-      setAnalysisError(toUserSafeAnalysisError(error));
-      setAnalysisRetryable(error instanceof ApiClientError ? error.retryable : false);
+      setAnalysisError(resolved.message);
+      setAnalysisRetryable(resolved.retryable);
+      if (resolved.isTerminal) {
+        setRetryTerminalError(resolved.message);
+      }
     } finally {
       if (activeAnalysisRequestRef.current === requestId) {
         if (analysisAbortControllerRef.current === controller) {
@@ -356,6 +418,7 @@ export function useWorkspaceStore(): WorkspaceStore {
     analysisState,
     analysisError,
     analysisRetryable,
+    retryTerminalError,
     analysisResult,
     editsByItemId,
     checklistCheckedByItemId,

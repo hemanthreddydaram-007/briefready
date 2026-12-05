@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Loader2 } from "lucide-react";
+import { FileText, Loader2 } from "lucide-react";
 import type { AnalysisConnectionState } from "@/components/states/StatusBanners";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,23 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { validateInputBounds } from "@/lib/validation/inputBounds";
 import { MAX_INPUT_CODE_POINTS } from "@/types/api";
+
+export const SAMPLE_CLIENT_REQUEST =
+  "Build a modern website for my business. It should have a homepage, products page, customer login, online payments and an admin panel. Make it mobile-friendly. I need everything completed as soon as possible.";
+
+/**
+ * Populates the input field with the sample request when not busy, without triggering analysis.
+ */
+export function applySampleRequest(
+  isBusy: boolean,
+  onChangeRawText: (value: string) => void,
+): boolean {
+  if (isBusy) {
+    return false;
+  }
+  onChangeRawText(SAMPLE_CLIENT_REQUEST);
+  return true;
+}
 
 export interface RequestInputPanelProps {
   rawText: string;
@@ -68,14 +85,31 @@ export function RequestInputPanel({
     void onAnalyze();
   }
 
+  function handleLoadSample() {
+    applySampleRequest(isBusy, onChangeRawText);
+  }
+
   return (
     <Card className="flex h-full flex-col">
-      <CardHeader>
-        <CardTitle>Client Request Input</CardTitle>
-        <CardDescription>
-          Paste the raw email, chat thread, or brief notes exactly as received. Text is preserved
-          verbatim without trimming or normalization.
-        </CardDescription>
+      <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="space-y-1">
+          <CardTitle>Client Request Input</CardTitle>
+          <CardDescription>
+            Paste the raw email, chat thread, or brief notes exactly as received. Text is preserved
+            verbatim without trimming or normalization.
+          </CardDescription>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleLoadSample}
+          disabled={isBusy}
+          className="shrink-0 self-start"
+        >
+          <FileText className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+          Try sample request
+        </Button>
       </CardHeader>
 
       <CardContent className="flex flex-1 flex-col gap-4">

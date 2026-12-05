@@ -121,6 +121,7 @@ export default function WorkspacePage() {
     analysisState,
     analysisError,
     analysisRetryable,
+    retryTerminalError,
     analysisResult,
     editsByItemId,
     checklistCheckedByItemId,
@@ -168,6 +169,7 @@ export default function WorkspacePage() {
         analysisState={analysisState}
         analysisError={analysisError}
         analysisRetryable={analysisRetryable}
+        retryTerminalError={retryTerminalError}
         auditStatus={analysisResult?.audit_status ?? null}
         warningBanner={analysisResult?.warning_banner ?? null}
         retryAuditAvailable={analysisResult?.retry_audit_available ?? false}
@@ -214,6 +216,7 @@ export default function WorkspacePage() {
               checklist={analysisResult.brief.checklist}
               checkedByItemId={checklistCheckedByItemId}
               onToggleItem={toggleChecklistItem}
+              editsByItemId={editsByItemId}
             />
 
             <QuestionsPanel questions={analysisResult.questions} />

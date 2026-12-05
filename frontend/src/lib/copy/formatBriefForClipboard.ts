@@ -7,7 +7,21 @@ import {
   type ClientQuestion,
 } from "@/types/api";
 
-const FREELANCER_REVIEW_LABEL = "Freelancer-reviewed \u2014 client confirmation pending.";
+export const FREELANCER_REVIEW_LABEL = "Freelancer-reviewed \u2014 client confirmation pending.";
+
+/**
+ * Returns the freelancer's edited text when an entry has been edited, falling back to
+ * the original AI text without mutating the underlying analysis payload.
+ */
+export function getEffectiveItemText(
+  defaultText: string,
+  edit: ClientBriefEditState | undefined,
+): string {
+  if (edit?.is_freelancer_edited) {
+    return edit.edited_text;
+  }
+  return defaultText;
+}
 
 function formatBriefEntryLine(
   entry: BriefEntry,
@@ -15,7 +29,7 @@ function formatBriefEntryLine(
 ): string {
   const edit = editsByItemId[entry.item_id];
   const isEdited = Boolean(edit?.is_freelancer_edited);
-  const text = isEdited && edit ? edit.edited_text : entry.text;
+  const text = getEffectiveItemText(entry.text, edit);
 
   const annotations: string[] = [];
   if (entry.marker) {
@@ -55,11 +69,12 @@ function formatChecklistLine(
 ): string {
   const checkedMark = checklistCheckedByItemId[entry.item_id] ? "[x]" : "[ ]";
   const edit = editsByItemId[entry.item_id];
+  const label = getEffectiveItemText(entry.label, edit);
   const reviewTag = edit?.is_freelancer_edited
     ? ` [${edit.review_badge ?? FREELANCER_REVIEW_LABEL}]`
     : "";
 
-  return `- ${checkedMark} ${entry.label} [${entry.state}]${reviewTag}`;
+  return `- ${checkedMark} ${label} [${entry.state}]${reviewTag}`;
 }
 
 function formatQuestionLine(question: ClientQuestion): string {

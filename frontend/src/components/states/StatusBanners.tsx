@@ -29,6 +29,7 @@ export interface StatusBannersProps {
   analysisState?: AnalysisConnectionState;
   analysisError?: string | null;
   analysisRetryable?: boolean;
+  retryTerminalError?: string | null;
   auditStatus?: AuditStatus | null;
   warningBanner?: string | null;
   retryAuditAvailable?: boolean;
@@ -252,14 +253,18 @@ function UnverifiedAuditBanner({
   warningBanner,
   analysisState,
   retryAuditAvailable,
+  retryTerminalError,
   onRetryAudit,
 }: {
   warningBanner: string | null;
   analysisState: AnalysisConnectionState;
   retryAuditAvailable: boolean;
+  retryTerminalError?: string | null;
   onRetryAudit?: () => void;
 }) {
   const isRetrying = analysisState === "retrying";
+  const isRetryDisabled =
+    isRetrying || !onRetryAudit || !retryAuditAvailable || Boolean(retryTerminalError);
   const bannerTitle = warningBanner ?? UNVERIFIED_BANNER_TEXT;
 
   return (
@@ -276,13 +281,18 @@ function UnverifiedAuditBanner({
             Candidate Confirmed items were downgraded to Unclear with Needs human review until the
             semantic audit succeeds.
           </p>
+          {retryTerminalError && (
+            <p className="text-xs font-semibold text-red-900" role="note">
+              {retryTerminalError}
+            </p>
+          )}
         </div>
       </div>
       <Button
         type="button"
         variant="outline"
         size="sm"
-        disabled={isRetrying || !onRetryAudit || !retryAuditAvailable}
+        disabled={isRetryDisabled}
         onClick={onRetryAudit}
         className="shrink-0 border-amber-900/40 bg-white font-semibold text-amber-950 hover:bg-amber-100"
       >
@@ -309,6 +319,7 @@ export function StatusBanners({
   analysisState = "idle",
   analysisError = null,
   analysisRetryable = false,
+  retryTerminalError = null,
   auditStatus = null,
   warningBanner = null,
   retryAuditAvailable,
@@ -322,7 +333,8 @@ export function StatusBanners({
     analysisState === "waking" ||
     analysisState === "error";
   const showUnverified = auditStatus === "unavailable";
-  const canRetrySemanticAudit = retryAuditAvailable ?? showUnverified;
+  const canRetrySemanticAudit =
+    !retryTerminalError && (retryAuditAvailable ?? showUnverified);
 
   if (!showHealth && !showAnalysis && !showUnverified) {
     return null;
@@ -344,6 +356,7 @@ export function StatusBanners({
           warningBanner={warningBanner}
           analysisState={analysisState}
           retryAuditAvailable={canRetrySemanticAudit}
+          retryTerminalError={retryTerminalError}
           onRetryAudit={onRetryAudit}
         />
       )}
