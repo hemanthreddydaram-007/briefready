@@ -1032,3 +1032,108 @@ def test_call2_works_end_to_end_with_mocked_gemini_client_without_live_api_key()
             model_id=settings.gemini_call2_model,
         )
     assert exc_info.value.code == ErrorCode.LLM_INVALID_OUTPUT
+
+
+def test_call2_prompt_and_gate_distinguish_contextual_modality_cases() -> None:
+    """Call 2 prompt & gate distinguish recommendations, ambiguous 'should', possibilities, and approved commitments."""
+    # Prompt explicitly guides contextual commitment vs recommendation/preference/possibility
+    assert "we recommend" in CALL2_SYSTEM_INSTRUCTION.lower()
+    assert "should include" in CALL2_SYSTEM_INSTRUCTION.lower()
+    assert "explicitly approved" in CALL2_SYSTEM_INSTRUCTION.lower()
+
+    pre_items = [
+        _make_confirmed_item(
+            "r_ambig_should",
+            "Payment page deliverable",
+            "The website should have a payment page.",
+            "The website should have a payment page.",
+        ),
+        _make_confirmed_item(
+            "r_approved_mandatory",
+            "Mandatory payment page deliverable",
+            "explicitly approved the payment page as mandatory",
+            "The client explicitly approved the payment page as mandatory.",
+        ),
+        _make_confirmed_item(
+            "r_approved_contextual_should",
+            "Receipt email SLA under approved scope",
+            "should email automatically under the mandatory acceptance criteria",
+            "Receipts should email automatically under the mandatory acceptance criteria signed off by the client.",
+        ),
+        _make_confirmed_item(
+            "r_recommend",
+            "Recommended payment page addition",
+            "We recommend adding a payment page.",
+            "We recommend adding a payment page.",
+        ),
+        _make_confirmed_item(
+            "r_could",
+            "Multiple payment providers support",
+            "could support multiple payment providers",
+            "The website could support multiple payment providers.",
+        ),
+        _make_confirmed_item(
+            "r_might",
+            "Loyalty system inclusion",
+            "might include a loyalty system",
+            "The website might include a loyalty system.",
+        ),
+        _make_missing_item("r_missing_guard", "Refund SLA", "Not specified by client."),
+    ]
+
+    audit_output = Call2AuditOutput(
+        audits=[
+            Call2ItemAudit(
+                item_id="r_ambig_should",
+                decision=Call2Decision.DOWNGRADE,
+                reason="Ambiguous 'should' preference lacks explicit client commitment.",
+            ),
+            Call2ItemAudit(
+                item_id="r_approved_mandatory",
+                decision=Call2Decision.PASS,
+                reason="Explicitly approved by the client as mandatory.",
+            ),
+            Call2ItemAudit(
+                item_id="r_approved_contextual_should",
+                decision=Call2Decision.PASS,
+                reason="Contextual 'should' bound to signed-off mandatory acceptance criteria.",
+            ),
+            Call2ItemAudit(
+                item_id="r_recommend",
+                decision=Call2Decision.DOWNGRADE,
+                reason="Advisory recommendation ('We recommend') is not a client commitment.",
+            ),
+            Call2ItemAudit(
+                item_id="r_could",
+                decision=Call2Decision.DOWNGRADE,
+                reason="Uncertain possibility ('could') is not a firm requirement.",
+            ),
+            Call2ItemAudit(
+                item_id="r_might",
+                decision=Call2Decision.DOWNGRADE,
+                reason="Uncertain possibility ('might') is not a firm requirement.",
+            ),
+        ],
+        conflict_pairs=[],
+    )
+
+    audited = apply_call2_audit(pre_items, audit_output)
+    by_id = {item.id: item for item in audited}
+
+    # Unambiguous contractual approvals stay Confirmed (including contextual approved 'should')
+    assert by_id["r_approved_mandatory"].status == PrimaryStatus.CONFIRMED
+    assert by_id["r_approved_mandatory"].audit_disposition == AuditDisposition.PASSED
+    assert by_id["r_approved_contextual_should"].status == PrimaryStatus.CONFIRMED
+    assert by_id["r_approved_contextual_should"].audit_disposition == AuditDisposition.PASSED
+
+    # Ambiguous 'should', recommendation, 'could', and 'might' become Unclear + Needs human review
+    for uid in ("r_ambig_should", "r_recommend", "r_could", "r_might"):
+        item = by_id[uid]
+        assert item.status == PrimaryStatus.UNCLEAR
+        assert RequirementFlag.NEEDS_HUMAN_REVIEW in item.flags
+        assert item.audit_disposition == AuditDisposition.DOWNGRADED
+        assert item.evidence is not None
+
+    # Non-Confirmed Missing item remains untouched and cannot be upgraded
+    assert by_id["r_missing_guard"].status == PrimaryStatus.MISSING
+    assert by_id["r_missing_guard"].audit_disposition == AuditDisposition.NOT_APPLICABLE
