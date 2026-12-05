@@ -722,3 +722,313 @@ def test_downgrade_for_unavailable_audit_marks_confirmed_unavailable_and_keeps_o
     assert r3.status == PrimaryStatus.UNCLEAR
     assert r3.evidence_label == EvidenceLabel.SOURCE_MATCH_FAILED
     assert r3.audit_disposition == AuditDisposition.NOT_APPLICABLE
+
+
+# ---------------------------------------------------------------------------
+# 6. Additional Semantic Audit Invariants & Mocked Call 2 Client Integration
+# ---------------------------------------------------------------------------
+
+
+def test_apply_call2_audit_modality_must_vs_should_could_might() -> None:
+    """Firm commitment ('must') passes while tentative 'should'/'could'/'might' downgrade."""
+    pre_items = [
+        _make_confirmed_item(
+            "r_must",
+            "User email login",
+            "must support email login",
+            "The app must support email login.",
+        ),
+        _make_confirmed_item(
+            "r_should",
+            "PDF invoice export",
+            "should include PDF export",
+            "It should include PDF export.",
+        ),
+        _make_confirmed_item(
+            "r_could",
+            "Dark theme option",
+            "could have a dark theme",
+            "It could have a dark theme.",
+        ),
+        _make_confirmed_item(
+            "r_might",
+            "Analytics dashboard",
+            "might want an analytics dashboard",
+            "We might want an analytics dashboard later.",
+        ),
+    ]
+    audit_output = Call2AuditOutput(
+        audits=[
+            Call2ItemAudit(
+                item_id="r_must",
+                decision=Call2Decision.PASS,
+                reason="Explicit mandatory commitment ('must').",
+            ),
+            Call2ItemAudit(
+                item_id="r_should",
+                decision=Call2Decision.DOWNGRADE,
+                reason="Non-binding 'should' phrasing requires client confirmation.",
+            ),
+            Call2ItemAudit(
+                item_id="r_could",
+                decision=Call2Decision.DOWNGRADE,
+                reason="Optional 'could' phrasing is not a firm requirement.",
+            ),
+            Call2ItemAudit(
+                item_id="r_might",
+                decision=Call2Decision.DOWNGRADE,
+                reason="Speculative 'might' phrasing is not a committed requirement.",
+            ),
+        ],
+        conflict_pairs=[],
+    )
+
+    audited = apply_call2_audit(pre_items, audit_output)
+    by_id = {item.id: item for item in audited}
+
+    assert by_id["r_must"].status == PrimaryStatus.CONFIRMED
+    assert by_id["r_must"].audit_disposition == AuditDisposition.PASSED
+
+    for tentative_id in ("r_should", "r_could", "r_might"):
+        item = by_id[tentative_id]
+        assert item.status == PrimaryStatus.UNCLEAR
+        assert RequirementFlag.NEEDS_HUMAN_REVIEW in item.flags
+        assert item.audit_disposition == AuditDisposition.DOWNGRADED
+
+
+def test_apply_call2_audit_forces_both_conflicting_items_unclear_even_if_one_passed() -> None:
+    """Python owns conflict status and prevents either conflicting item from staying Confirmed."""
+    pre_items = [
+        _make_confirmed_item(
+            "r1",
+            "Static brochure site only",
+            "static brochure site only",
+            "Build a static brochure site only.",
+        ),
+        _make_confirmed_item(
+            "r2",
+            "Customer accounts and checkout",
+            "customer accounts and checkout",
+            "Also add customer accounts and checkout.",
+        ),
+    ]
+    audit_output = Call2AuditOutput(
+        audits=[
+            Call2ItemAudit(
+                item_id="r1",
+                decision=Call2Decision.DOWNGRADE,
+                reason="Contradicts customer accounts and checkout.",
+                conflict_id="conf_1",
+            ),
+            Call2ItemAudit(
+                item_id="r2",
+                decision=Call2Decision.PASS,
+                reason="Explicitly requested in prompt.",
+                conflict_id=None,
+            ),
+        ],
+        conflict_pairs=[
+            Call2ConflictPair(
+                item_ids=["r1", "r2"],
+                conflict_id="conf_1",
+                conflict_summary="Static brochure site vs. customer accounts and checkout",
+            )
+        ],
+    )
+
+    audited = apply_call2_audit(pre_items, audit_output)
+    assert all(item.status == PrimaryStatus.UNCLEAR for item in audited)
+    assert all(RequirementFlag.CONFLICT in item.flags for item in audited)
+    assert all(item.conflict_id == "conf_1" for item in audited)
+    assert all(item.audit_disposition == AuditDisposition.DOWNGRADED for item in audited)
+
+
+def test_call2_rejects_attempted_evidence_and_text_modification_and_preserves_originals() -> None:
+    """Call 2 schema rejects replacement evidence/summary keys and gate preserves exact source quotes."""
+    forbidden_payloads: list[dict[str, Any]] = [
+        {
+            "item_id": "r1",
+            "decision": "PASS",
+            "reason": "Rewrote quote.",
+            "evidence": {"verbatim_phrase": "rewritten quote", "surrounding_context": "rewritten"},
+        },
+        {
+            "item_id": "r1",
+            "decision": "PASS",
+            "reason": "Rewrote summary.",
+            "summary": "Replaced requirement text",
+        },
+        {
+            "item_id": "r1",
+            "decision": "DOWNGRADE",
+            "reason": "Replaced phrase.",
+            "verbatim_phrase": "fabricated phrase",
+        },
+        {
+            "item_id": "r1",
+            "decision": "PASS",
+            "reason": "Changed status directly.",
+            "status": "Confirmed",
+        },
+    ]
+    for bad_item in forbidden_payloads:
+        with pytest.raises(ValidationError):
+            Call2ItemAudit.model_validate(bad_item)
+        with pytest.raises(ValidationError):
+            Call2AuditOutput.model_validate({"audits": [bad_item], "conflict_pairs": []})
+
+    original_item = _make_confirmed_item(
+        "r1",
+        "Responsive marketing site",
+        "Make the website mobile-friendly",
+        "Make the website mobile-friendly.",
+        flags=[RequirementFlag.VAGUENESS],
+    )
+    audited_pass = apply_call2_audit(
+        [original_item],
+        Call2AuditOutput(
+            audits=[
+                Call2ItemAudit(
+                    item_id="r1",
+                    decision=Call2Decision.PASS,
+                    reason="Supported explicitly by verbatim source.",
+                )
+            ]
+        ),
+    )[0]
+    assert audited_pass.summary == original_item.summary
+    assert audited_pass.evidence == original_item.evidence
+    assert audited_pass.evidence_label == original_item.evidence_label
+
+    # Even if Call 2 mistakenly downgrades an explicit vague item, Python keeps Vagueness + exact quote intact.
+    audited_over_downgrade = apply_call2_audit(
+        [original_item],
+        Call2AuditOutput(
+            audits=[
+                Call2ItemAudit(
+                    item_id="r1",
+                    decision=Call2Decision.DOWNGRADE,
+                    reason="Exact responsive breakpoints are not specified.",
+                )
+            ]
+        ),
+    )[0]
+    assert audited_over_downgrade.status == PrimaryStatus.UNCLEAR
+    assert set(audited_over_downgrade.flags) == {
+        RequirementFlag.VAGUENESS,
+        RequirementFlag.NEEDS_HUMAN_REVIEW,
+    }
+    assert audited_over_downgrade.summary == original_item.summary
+    assert audited_over_downgrade.evidence == original_item.evidence
+
+
+def test_call2_works_end_to_end_with_mocked_gemini_client_without_live_api_key() -> None:
+    """build_call2_prompt + mocked GeminiClient + apply_call2_audit executes Call 2 without live keys."""
+    from types import SimpleNamespace
+
+    from app.config import Settings
+    from app.schemas.errors import ErrorCode
+    from app.services.gemini_client import GeminiClient, GeminiServiceError
+
+    raw_text = "Make the website mobile-friendly. No online payments."
+    pre_items = [
+        _make_confirmed_item(
+            "r1",
+            "Mobile-friendly website",
+            "Make the website mobile-friendly",
+            "Make the website mobile-friendly.",
+            flags=[RequirementFlag.VAGUENESS],
+        ),
+        _make_confirmed_item(
+            "r2",
+            "Online payments enabled",
+            "No online payments",
+            "No online payments.",
+        ),
+    ]
+
+    assert "Make the website mobile-friendly" in CALL2_SYSTEM_INSTRUCTION
+    assert "Confirmed + Vagueness" in CALL2_SYSTEM_INSTRUCTION or "Vagueness" in CALL2_SYSTEM_INSTRUCTION
+
+    mock_json = json.dumps(
+        {
+            "audits": [
+                {
+                    "item_id": "r1",
+                    "decision": "PASS",
+                    "reason": "Explicitly requested mobile-friendly layout; Vagueness flag already captures missing metrics.",
+                    "conflict_id": None,
+                },
+                {
+                    "item_id": "r2",
+                    "decision": "DOWNGRADE",
+                    "reason": "Negation missed by Call 1: client explicitly wrote 'No online payments'.",
+                    "conflict_id": None,
+                },
+            ],
+            "conflict_pairs": [],
+        }
+    )
+
+    class _FakeModels:
+        def __init__(self, payload: str) -> None:
+            self._payload = payload
+            self.calls: list[dict[str, Any]] = []
+
+        def generate_content(self, *, model: str, contents: str, config: Any) -> Any:
+            self.calls.append({"model": model, "contents": contents, "config": config})
+            return SimpleNamespace(text=self._payload)
+
+    fake_models = _FakeModels(mock_json)
+    settings = Settings(
+        retry_snapshot_hmac_secret="test-secret-for-call2-mock-32-bytes!!",
+        gemini_api_key="mock-placeholder-key",
+        gemini_call2_model="gemini-2.5-pro",
+    )
+    client = GeminiClient(settings, sdk_client=SimpleNamespace(models=fake_models), max_attempts=1)
+
+    sys_inst, user_prompt = build_call2_prompt(raw_text, pre_items)
+    audit_output, latency_ms = client.generate_structured(
+        sys_inst,
+        user_prompt,
+        response_schema=Call2AuditOutput,
+        model_id=settings.gemini_call2_model,
+    )
+    assert latency_ms >= 0
+    assert len(fake_models.calls) == 1
+    assert fake_models.calls[0]["model"] == "gemini-2.5-pro"
+
+    final_items = apply_call2_audit(pre_items, audit_output)
+    by_id = {item.id: item for item in final_items}
+    assert by_id["r1"].status == PrimaryStatus.CONFIRMED
+    assert by_id["r1"].flags == [RequirementFlag.VAGUENESS]
+    assert by_id["r2"].status == PrimaryStatus.UNCLEAR
+    assert RequirementFlag.NEEDS_HUMAN_REVIEW in by_id["r2"].flags
+    assert by_id["r2"].evidence is not None
+    assert by_id["r2"].evidence.verbatim_phrase == "No online payments"
+
+    # Attempted evidence mutation in mocked Call 2 JSON fails strict schema validation cleanly
+    bad_models = _FakeModels(
+        json.dumps(
+            {
+                "audits": [
+                    {
+                        "item_id": "r1",
+                        "decision": "PASS",
+                        "reason": "Modified evidence.",
+                        "evidence": {"verbatim_phrase": "tampered", "surrounding_context": "tampered"},
+                    }
+                ],
+                "conflict_pairs": [],
+            }
+        )
+    )
+    bad_client = GeminiClient(settings, sdk_client=SimpleNamespace(models=bad_models), max_attempts=1)
+    with pytest.raises(GeminiServiceError) as exc_info:
+        bad_client.generate_structured(
+            sys_inst,
+            user_prompt,
+            response_schema=Call2AuditOutput,
+            model_id=settings.gemini_call2_model,
+        )
+    assert exc_info.value.code == ErrorCode.LLM_INVALID_OUTPUT
