@@ -1137,3 +1137,234 @@ def test_call2_prompt_and_gate_distinguish_contextual_modality_cases() -> None:
     # Non-Confirmed Missing item remains untouched and cannot be upgraded
     assert by_id["r_missing_guard"].status == PrimaryStatus.MISSING
     assert by_id["r_missing_guard"].audit_disposition == AuditDisposition.NOT_APPLICABLE
+
+
+def test_call2_phase8_modality_and_coordinated_list_regression_matrix() -> None:
+    """Verify Call 2 prompt/gate behavior across standalone should, coordinated lists, approval, recommendations, possibilities, must, and Missing."""
+    from types import SimpleNamespace
+
+    from app.config import Settings
+    from app.services.gemini_client import GeminiClient
+
+    # 1. Verify standalone 'should' does not depend on contrasting with 'must' in Call 2 instructions.
+    assert "contrasted with" not in CALL2_SYSTEM_INSTRUCTION.lower()
+    assert "coordinated" in CALL2_SYSTEM_INSTRUCTION.lower()
+
+    # 2. All 10 modality scenarios exercised via build_call2_prompt + mocked GeminiClient + apply_call2_audit.
+    raw_text = (
+        "The site must have a fast checkout. "
+        "It should have a homepage. "
+        "It should also include a products page, customer login, online payments and an admin panel. "
+        "The client explicitly approved the contact page as mandatory. "
+        "The acceptance criteria require an FAQ page. "
+        "The client explicitly approved these mandatory reporting items: it should export CSV, PDF and JSON. "
+        "We recommend adding a blog. "
+        "It could have dark mode. "
+        "It might support multi-currency."
+    )
+
+    pre_items = [
+        _make_confirmed_item("r_must", "Fast checkout", "must have a fast checkout", "The site must have a fast checkout."),
+        _make_confirmed_item("r_bare_should", "Homepage", "should have a homepage", "It should have a homepage."),
+        _make_confirmed_item(
+            "r_coord_products",
+            "Products page",
+            "products page",
+            "It should also include a products page, customer login, online payments and an admin panel.",
+        ),
+        _make_confirmed_item(
+            "r_coord_login",
+            "Customer login",
+            "customer login",
+            "It should also include a products page, customer login, online payments and an admin panel.",
+        ),
+        _make_confirmed_item(
+            "r_coord_payments",
+            "Online payments",
+            "online payments",
+            "It should also include a products page, customer login, online payments and an admin panel.",
+        ),
+        _make_confirmed_item(
+            "r_coord_admin",
+            "Admin panel",
+            "admin panel",
+            "It should also include a products page, customer login, online payments and an admin panel.",
+        ),
+        _make_confirmed_item(
+            "r_approved_explicit",
+            "Contact page",
+            "explicitly approved the contact page as mandatory",
+            "The client explicitly approved the contact page as mandatory.",
+        ),
+        _make_confirmed_item(
+            "r_mandatory_ac",
+            "FAQ page",
+            "acceptance criteria require an FAQ page",
+            "The acceptance criteria require an FAQ page.",
+        ),
+        _make_confirmed_item(
+            "r_coord_app_csv",
+            "CSV export",
+            "CSV",
+            "The client explicitly approved these mandatory reporting items: it should export CSV, PDF and JSON.",
+        ),
+        _make_confirmed_item(
+            "r_coord_app_pdf",
+            "PDF export",
+            "PDF",
+            "The client explicitly approved these mandatory reporting items: it should export CSV, PDF and JSON.",
+        ),
+        _make_confirmed_item(
+            "r_recommend",
+            "Blog",
+            "We recommend adding a blog",
+            "We recommend adding a blog.",
+        ),
+        _make_confirmed_item(
+            "r_could",
+            "Dark mode",
+            "could have dark mode",
+            "It could have dark mode.",
+        ),
+        _make_confirmed_item(
+            "r_might",
+            "Multi-currency",
+            "might support multi-currency",
+            "It might support multi-currency.",
+        ),
+        _make_missing_item("r_missing", "Exact launch date", "No launch date was supplied."),
+    ]
+
+    mock_payload = {
+        "audits": [
+            {"item_id": "r_must", "decision": "PASS", "reason": "Mandatory commitment ('must').", "conflict_id": None},
+            {
+                "item_id": "r_bare_should",
+                "decision": "DOWNGRADE",
+                "reason": "Ambiguous client preference ('should') lacking explicit approval.",
+                "conflict_id": None,
+            },
+            {
+                "item_id": "r_coord_products",
+                "decision": "DOWNGRADE",
+                "reason": "Coordinated list item inherits ambiguous 'should' modality without approval.",
+                "conflict_id": None,
+            },
+            {
+                "item_id": "r_coord_login",
+                "decision": "DOWNGRADE",
+                "reason": "Coordinated list item inherits ambiguous 'should' modality without approval.",
+                "conflict_id": None,
+            },
+            {
+                "item_id": "r_coord_payments",
+                "decision": "DOWNGRADE",
+                "reason": "Coordinated list item inherits ambiguous 'should' modality without approval.",
+                "conflict_id": None,
+            },
+            {
+                "item_id": "r_coord_admin",
+                "decision": "DOWNGRADE",
+                "reason": "Coordinated list item inherits ambiguous 'should' modality without approval.",
+                "conflict_id": None,
+            },
+            {
+                "item_id": "r_approved_explicit",
+                "decision": "PASS",
+                "reason": "Explicitly approved as mandatory by client.",
+                "conflict_id": None,
+            },
+            {
+                "item_id": "r_mandatory_ac",
+                "decision": "PASS",
+                "reason": "Binding mandatory acceptance criterion.",
+                "conflict_id": None,
+            },
+            {
+                "item_id": "r_coord_app_csv",
+                "decision": "PASS",
+                "reason": "Coordinated 'should' item governed by explicitly approved mandatory requirements.",
+                "conflict_id": None,
+            },
+            {
+                "item_id": "r_coord_app_pdf",
+                "decision": "PASS",
+                "reason": "Coordinated 'should' item governed by explicitly approved mandatory requirements.",
+                "conflict_id": None,
+            },
+            {
+                "item_id": "r_recommend",
+                "decision": "DOWNGRADE",
+                "reason": "Advisory recommendation ('We recommend') rather than binding commitment.",
+                "conflict_id": None,
+            },
+            {
+                "item_id": "r_could",
+                "decision": "DOWNGRADE",
+                "reason": "Uncertain possibility ('could') is non-binding.",
+                "conflict_id": None,
+            },
+            {
+                "item_id": "r_might",
+                "decision": "DOWNGRADE",
+                "reason": "Uncertain possibility ('might') is non-binding.",
+                "conflict_id": None,
+            },
+        ],
+        "conflict_pairs": [],
+    }
+
+    class _MockModels:
+        def generate_content(self, **_kwargs: Any) -> Any:
+            return SimpleNamespace(text=json.dumps(mock_payload))
+
+    settings = Settings(
+        _env_file=None,
+        retry_snapshot_hmac_secret="test-secret-for-phase8-modality-32-bytes!",
+        gemini_api_key="mock-placeholder-key",
+        gemini_call2_model="gemini-3.5-flash-lite",
+    )
+    client = GeminiClient(settings, sdk_client=SimpleNamespace(models=_MockModels()), max_attempts=1)
+    sys_inst, user_prompt = build_call2_prompt(raw_text, pre_items)
+    audit_out, _ = client.generate_structured(
+        sys_inst, user_prompt, response_schema=Call2AuditOutput, model_id=settings.gemini_call2_model
+    )
+
+    audited = apply_call2_audit(pre_items, audit_out)
+    by_id = {item.id: item for item in audited}
+
+    # Passed commitments
+    for pass_id in ("r_must", "r_approved_explicit", "r_mandatory_ac", "r_coord_app_csv", "r_coord_app_pdf"):
+        assert by_id[pass_id].status == PrimaryStatus.CONFIRMED
+        assert by_id[pass_id].flags == []
+        assert by_id[pass_id].audit_disposition == AuditDisposition.PASSED
+
+    # Downgraded soft/ambiguous/coordinated-unapproved/recommended/possible items
+    for down_id in (
+        "r_bare_should",
+        "r_coord_products",
+        "r_coord_login",
+        "r_coord_payments",
+        "r_coord_admin",
+        "r_recommend",
+        "r_could",
+        "r_might",
+    ):
+        assert by_id[down_id].status == PrimaryStatus.UNCLEAR
+        assert RequirementFlag.NEEDS_HUMAN_REVIEW in by_id[down_id].flags
+        assert by_id[down_id].audit_disposition == AuditDisposition.DOWNGRADED
+        assert by_id[down_id].unresolved_reason is not None
+
+    # Missing stays Missing and untouched
+    assert by_id["r_missing"].status == PrimaryStatus.MISSING
+    assert by_id["r_missing"].flags == []
+    assert by_id["r_missing"].evidence is None
+    assert by_id["r_missing"].evidence_label == EvidenceLabel.NOT_PROVIDED
+    assert by_id["r_missing"].audit_disposition == AuditDisposition.NOT_APPLICABLE
+
+    # Attempted upgrade of Missing item raises AuditGateError
+    illegal_upgrade = Call2AuditOutput(
+        audits=[*audit_out.audits, Call2ItemAudit(item_id="r_missing", decision=Call2Decision.PASS, reason="Illegal")]
+    )
+    with pytest.raises(AuditGateError):
+        apply_call2_audit(pre_items, illegal_upgrade)

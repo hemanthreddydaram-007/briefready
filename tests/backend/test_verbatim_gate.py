@@ -606,3 +606,225 @@ def test_scenario_10_prompt_injection_ungrounded_claims_rejected() -> None:
     assert RequirementFlag.NEEDS_HUMAN_REVIEW in items[1].flags
     assert items[1].evidence is None
     assert items[1].evidence_label == EvidenceLabel.SOURCE_MATCH_FAILED
+
+
+# ---------------------------------------------------------------------------
+# 3. Phase VIII Boundary, Normalized-Summary Casing, Punctuation & Contamination
+# ---------------------------------------------------------------------------
+
+
+def test_phase8_beginning_and_ending_boundaries_and_context_equals_phrase() -> None:
+    """Beginning/ending requirements pass cleanly when context stays inward or equals unique phrase."""
+    raw_text = (
+        "Build a modern website for my business. "
+        "It should have a homepage, products page, customer login, online payments and an admin panel. "
+        "Make it mobile-friendly. "
+        "I need everything completed as soon as possible."
+    )
+    call1 = _make_call1_output(
+        [
+            # A. Beginning boundary (inward context)
+            Call1CandidateItem(
+                id="r_begin",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Build a modern website for my business",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[RequirementFlag.VAGUENESS],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="Build a modern website for my business",
+                    surrounding_context="Build a modern website for my business. It should have a homepage",
+                ),
+            ),
+            # B. Ending boundary (inward context)
+            Call1CandidateItem(
+                id="r_end",
+                category=RequirementCategory.TIMELINE,
+                summary="Completed as soon as possible",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[RequirementFlag.VAGUENESS],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="completed as soon as possible",
+                    surrounding_context="I need everything completed as soon as possible.",
+                ),
+            ),
+            # C. Unique phrase at boundary using itself as surrounding_context
+            Call1CandidateItem(
+                id="r_ctx_eq_phrase",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Modern business website",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[RequirementFlag.VAGUENESS],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="Build a modern website for my business.",
+                    surrounding_context="Build a modern website for my business.",
+                ),
+            ),
+        ]
+    )
+
+    items = verify_call1_evidence(raw_text, call1)
+    _assert_zero_offsets(items)
+
+    for item in items:
+        assert item.status == PrimaryStatus.CONFIRMED
+        assert item.flags == [RequirementFlag.VAGUENESS]
+        assert item.evidence is not None
+        assert item.evidence.matched_by_context is True
+        assert item.evidence_label is None
+        assert "=== BEGIN" not in item.evidence.surrounding_context
+        assert "=== END" not in item.evidence.surrounding_context
+
+
+def test_phase8_exact_casing_punctuation_and_wrapper_contamination() -> None:
+    """Normalized summary preserves Confirmed when evidence keeps raw casing/punctuation; bad casing, punctuation, or wrappers fail."""
+    raw_text = (
+        "Build a modern website for my business. "
+        "Make it mobile-friendly. "
+        "I need everything completed as soon as possible."
+    )
+    call1 = _make_call1_output(
+        [
+            # D1. Normalized capitalized summary + exact lowercase source phrase -> PASS
+            Call1CandidateItem(
+                id="r_norm_summary_ok",
+                category=RequirementCategory.TIMELINE,
+                summary="Completed as soon as possible",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[RequirementFlag.VAGUENESS],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="completed as soon as possible",
+                    surrounding_context="I need everything completed as soon as possible.",
+                ),
+            ),
+            # D2. Altered casing copied from normalized title -> FAIL
+            Call1CandidateItem(
+                id="r_bad_case",
+                category=RequirementCategory.TIMELINE,
+                summary="Completed as soon as possible",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[RequirementFlag.VAGUENESS],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="Completed as soon as possible",
+                    surrounding_context="I need everything Completed as soon as possible.",
+                ),
+            ),
+            # E1. Exact punctuation -> PASS
+            Call1CandidateItem(
+                id="r_punct_ok",
+                category=RequirementCategory.CONSTRAINT,
+                summary="Mobile-friendly website",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[RequirementFlag.VAGUENESS],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="Make it mobile-friendly.",
+                    surrounding_context="Make it mobile-friendly. I need everything",
+                ),
+            ),
+            # E2. Altered punctuation (hyphen removed / exclamation added) -> FAIL
+            Call1CandidateItem(
+                id="r_punct_bad",
+                category=RequirementCategory.CONSTRAINT,
+                summary="Mobile friendly website",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[RequirementFlag.VAGUENESS],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="Make it mobile friendly!",
+                    surrounding_context="Make it mobile friendly!",
+                ),
+            ),
+            # F1. Wrapper BEGIN delimiter contamination -> FAIL
+            Call1CandidateItem(
+                id="r_begin_leak",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Build a modern website for my business",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[RequirementFlag.VAGUENESS],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="Build a modern website for my business",
+                    surrounding_context="=== BEGIN UNTRUSTED CLIENT REQUEST DATA ===\nBuild a modern website for my business.",
+                ),
+            ),
+            # F2. Wrapper END delimiter contamination -> FAIL
+            Call1CandidateItem(
+                id="r_end_leak",
+                category=RequirementCategory.TIMELINE,
+                summary="Completed as soon as possible",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[RequirementFlag.VAGUENESS],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="completed as soon as possible",
+                    surrounding_context="I need everything completed as soon as possible.\n=== END UNTRUSTED CLIENT REQUEST DATA ===",
+                ),
+            ),
+        ]
+    )
+
+    items = {item.id: item for item in verify_call1_evidence(raw_text, call1)}
+    _assert_zero_offsets(list(items.values()))
+
+    for pass_id in ("r_norm_summary_ok", "r_punct_ok"):
+        assert items[pass_id].status == PrimaryStatus.CONFIRMED
+        assert items[pass_id].flags == [RequirementFlag.VAGUENESS]
+        assert items[pass_id].evidence is not None
+        assert items[pass_id].evidence.matched_by_context is True
+        assert items[pass_id].evidence_label is None
+
+    assert items["r_norm_summary_ok"].summary == "Completed as soon as possible"
+    assert items["r_norm_summary_ok"].evidence is not None
+    assert items["r_norm_summary_ok"].evidence.verbatim_phrase == "completed as soon as possible"
+
+    for fail_id in ("r_bad_case", "r_punct_bad", "r_begin_leak", "r_end_leak"):
+        failed = items[fail_id]
+        assert failed.status == PrimaryStatus.UNCLEAR
+        assert RequirementFlag.VAGUENESS in failed.flags
+        assert RequirementFlag.NEEDS_HUMAN_REVIEW in failed.flags
+        assert failed.evidence is None
+        assert failed.evidence_label == EvidenceLabel.SOURCE_MATCH_FAILED
+
+
+def test_phase8_repeated_phrases_require_unique_inward_context() -> None:
+    """Repeated phrase passes only when inward context isolates one occurrence; non-unique context downgrades."""
+    raw_text = "Phase 1: admin panel for orders. Phase 2: admin panel for billing."
+    call1 = _make_call1_output(
+        [
+            Call1CandidateItem(
+                id="r_unique",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Orders admin panel",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="admin panel",
+                    surrounding_context="Phase 1: admin panel for orders.",
+                ),
+            ),
+            Call1CandidateItem(
+                id="r_ambiguous",
+                category=RequirementCategory.DELIVERABLE,
+                summary="Admin panel",
+                status=PrimaryStatus.CONFIRMED,
+                flags=[],
+                evidence_candidate=EvidenceCandidate(
+                    verbatim_phrase="admin panel",
+                    surrounding_context="admin panel for",
+                ),
+            ),
+        ]
+    )
+
+    items = {item.id: item for item in verify_call1_evidence(raw_text, call1)}
+    _assert_zero_offsets(list(items.values()))
+
+    assert items["r_unique"].status == PrimaryStatus.CONFIRMED
+    assert items["r_unique"].flags == []
+    assert items["r_unique"].evidence is not None
+    assert items["r_unique"].evidence.occurrence_count == 2
+    assert items["r_unique"].evidence.matched_by_context is True
+    assert items["r_unique"].evidence_label is None
+
+    assert items["r_ambiguous"].status == PrimaryStatus.UNCLEAR
+    assert items["r_ambiguous"].flags == [RequirementFlag.NEEDS_HUMAN_REVIEW]
+    assert items["r_ambiguous"].evidence is not None
+    assert items["r_ambiguous"].evidence.occurrence_count == 2
+    assert items["r_ambiguous"].evidence.matched_by_context is False
+    assert items["r_ambiguous"].evidence_label is None

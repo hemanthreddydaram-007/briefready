@@ -39,9 +39,13 @@
      - Candidate `Confirmed` is downgraded to `Unclear` **before Call 2** (`audit_disposition = "not_applicable"`).
      - Call 2 is blocked from upgrading this item.
      - Preserves `verbatim_phrase` and `surrounding_context` with `matched_by_context = false` and `evidence_label = null` (never `"Source match failed"`).
+   - Phase VIII Boundary, Normalized-Summary Casing & Punctuation Checks:
+     - First/last boundary requirements pass using inward-only context or `surrounding_context == verbatim_phrase` when unique.
+     - Normalized `summary` titles remain separate from exact-casing `verbatim_phrase`; altered casing or punctuation and any `=== BEGIN/END UNTRUSTED CLIENT REQUEST DATA ===` delimiter leakage deterministically fail as `"Source match failed"` (`Unclear` + `"Needs human review"`).
 4. **Call 2 Downgrade-Only & Output Validation:**
    - Mocked Call 2 attempting to add/remove IDs, alter quotes, invent evidence, add suggestions/questions, or upgrade `Unclear`/`Missing` (including pre-Call-2 downgraded items) -> deterministic gate rejects / falls back safely to `"unavailable"`.
    - Mocked Call 2 returning valid `downgrade` with reason -> transitions pre-audit `Confirmed` to `Unclear` + `"Needs human review"` with `audit_disposition = "downgraded"`.
+   - Phase VIII Contextual Modality Matrix: bare `"should"` and unapproved coordinated `"should"` feature lists downgrade all governed items (`Unclear` + `"Needs human review"`), while `"should"` under explicit approval or mandatory acceptance criteria (single or coordinated), `"must"`, and `"acceptance criteria require"` stay `Confirmed`; `"we recommend"`, `"could"`, `"might"` downgrade; `Missing` stays `Missing`.
 5. **Deterministic Brief, Checklist & Stateless Retry Security:**
    - `confirmed_entries`, `unverified_entries`, and `to_be_confirmed_entries` are strictly pairwise disjoint and their union equals all `RequirementItem.id`s (`1-to-1`).
    - `checklist` contains every `RequirementItem` `1-to-1` using `ChecklistState` (`confirmed`, `unverified`, `to_be_confirmed`).

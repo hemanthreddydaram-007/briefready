@@ -986,3 +986,78 @@ def test_gemini_client_schema_400_fallback_and_logging_failure_resilience(
         )
     assert _error_code_value(err_info.value) == "LLM_UNAVAILABLE"
     assert err_info.value.retryable is True
+
+
+def test_call1_prompt_excludes_delimiters_and_separates_summary_from_evidence_end_to_end() -> None:
+    """Call 1 prompt enforces delimiter isolation and title/evidence separation across mocked pipeline run."""
+    from app.prompts.call1 import (
+        CALL1_SYSTEM_INSTRUCTION,
+        UNTRUSTED_DATA_BEGIN_MARKER,
+        UNTRUSTED_DATA_END_MARKER,
+    )
+    from app.validators.verbatim_gate import verify_call1_evidence
+
+    raw_text = (
+        "Build a modern website for my business. "
+        "Make it mobile-friendly. "
+        "I need everything completed as soon as possible."
+    )
+    sys_prompt, user_prompt = build_call1_prompt(raw_text)
+
+    assert sys_prompt == CALL1_SYSTEM_INSTRUCTION
+    assert UNTRUSTED_DATA_BEGIN_MARKER in user_prompt
+    assert UNTRUSTED_DATA_END_MARKER in user_prompt
+    assert raw_text in user_prompt
+
+    # Mock Call 1 returning boundary items with normalized summary titles and inward verbatim quotes.
+    payload = {
+        "project_type_detected": "Website",
+        "candidate_items": [
+            {
+                "id": "r1",
+                "category": "deliverable",
+                "summary": "Build a modern website for my business",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "Build a modern website for my business",
+                    "surrounding_context": "Build a modern website for my business.",
+                },
+            },
+            {
+                "id": "r2",
+                "category": "timeline",
+                "summary": "Completed as soon as possible",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "completed as soon as possible",
+                    "surrounding_context": "I need everything completed as soon as possible.",
+                },
+            },
+        ],
+        "suggestions": [],
+        "questions": [],
+    }
+    fake_sdk = _FakeSDKClient(lambda *_a, **_kw: SimpleNamespace(text=json.dumps(payload)))
+    client = GeminiClient(_make_settings(), sdk_client=fake_sdk, max_attempts=1)
+    call1_out, _ = client.generate_structured(
+        sys_prompt, user_prompt, response_schema=Call1Output, model_id="gemini-3.5-flash-lite"
+    )
+    pre_items = verify_call1_evidence(raw_text, call1_out)
+
+    assert [item.status for item in pre_items] == [PrimaryStatus.CONFIRMED, PrimaryStatus.CONFIRMED]
+    assert [item.flags for item in pre_items] == [
+        [RequirementFlag.VAGUENESS],
+        [RequirementFlag.VAGUENESS],
+    ]
+    assert pre_items[1].summary == "Completed as soon as possible"
+    assert pre_items[1].evidence is not None
+    assert pre_items[1].evidence.verbatim_phrase == "completed as soon as possible"
+    assert pre_items[1].evidence_label is None
