@@ -841,3 +841,148 @@ def test_call1_strict_pydantic_rejects_missing_fields_bad_enums_and_oversized_ar
     assert pre_items[0].evidence is None
     assert pre_items[0].evidence_label is not None
     assert pre_items[0].evidence_label.value == "Source match failed"
+
+
+# ---------------------------------------------------------------------------
+# 6. Phase III Gemini Error Observability & Permanent 4xx Classification
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("http_status", "provider_status", "expected_category"),
+    [
+        (400, "INVALID_ARGUMENT", "INVALID_ARGUMENT"),
+        (401, "UNAUTHENTICATED", "UNAUTHENTICATED"),
+        (403, "PERMISSION_DENIED", "PERMISSION_DENIED"),
+        (404, "NOT_FOUND", "NOT_FOUND"),
+    ],
+)
+def test_gemini_client_permanent_4xx_not_retried_and_logged_safely(
+    http_status: int,
+    provider_status: str,
+    expected_category: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Permanent 400/401/403/404 ClientErrors stop after 1 attempt, mark retryable=False, and log safely."""
+    from google.genai import errors as genai_errors
+
+    caplog.set_level(logging.WARNING, logger="briefready.gemini")
+    secret_sentinel = FAKE_GEMINI_API_KEY
+    client_text_sentinel = "SECRET_CLIENT_PROJECT_DETAILS_DO_NOT_LOG"
+    prompt_sentinel = "CONFIDENTIAL_SYSTEM_INSTRUCTION_MARKER"
+
+    api_err = genai_errors.ClientError(
+        http_status,
+        {
+            "error": {
+                "code": http_status,
+                "status": f"{provider_status}: leaked {secret_sentinel} {client_text_sentinel}",
+                "message": f"Raw provider message with {secret_sentinel} and {client_text_sentinel}",
+                "details": [{"raw": secret_sentinel}],
+            }
+        },
+    )
+
+    def handler(attempt: int, *args: Any, **kwargs: Any) -> Any:
+        raise api_err
+
+    fake_sdk = _FakeSDKClient(handler)
+    client = GeminiClient(_make_settings(), sdk_client=fake_sdk, sleep_fn=lambda _: None, max_attempts=2)
+
+    with pytest.raises(GeminiServiceError) as exc_info:
+        client.generate_structured(
+            prompt_sentinel,
+            client_text_sentinel,
+            response_schema=Call1Output,
+            model_id="gemini-3.5-flash-lite",
+            stage="call1",
+            request_id="req_obs_1234567890",
+        )
+
+    assert len(fake_sdk.models.calls) == 1
+    assert _error_code_value(exc_info.value) == "LLM_UNAVAILABLE"
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.retryable is False
+    assert exc_info.value.message == "The analysis service request could not be completed."
+
+    records = [r for r in caplog.records if r.name == "briefready.gemini"]
+    assert len(records) == 1
+    log_payload = json.loads(records[0].getMessage())
+    assert log_payload["event"] == "gemini_request_failed"
+    assert log_payload["request_id"] == "req_obs_1234567890"
+    assert log_payload["stage"] == "call1"
+    assert log_payload["model"] == "gemini-3.5-flash-lite"
+    assert log_payload["exception_class"] == "ClientError"
+    assert log_payload["upstream_http_status"] == http_status
+    assert log_payload["upstream_status_category"] == expected_category
+    assert log_payload["retry_attempt"] == 1
+    assert log_payload["retryable"] is False
+    assert isinstance(log_payload["duration_ms"], int) and log_payload["duration_ms"] >= 0
+
+    for forbidden in (secret_sentinel, VALID_TEST_HMAC_SECRET, client_text_sentinel, prompt_sentinel):
+        assert forbidden not in caplog.text
+        assert forbidden not in str(exc_info.value)
+
+
+def test_gemini_client_schema_400_fallback_and_logging_failure_resilience(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Schema-400 fallback logs retryable=True once and recovers; logger failures never crash error handling."""
+    import app.services.gemini_client as gemini_client_mod
+
+    caplog.set_level(logging.WARNING, logger="briefready.gemini")
+    valid_json = json.dumps(_valid_call1_payload_dict())
+
+    class _Schema400(Exception):
+        def __init__(self) -> None:
+            super().__init__(
+                f"400 INVALID_ARGUMENT schema too many states {FAKE_GEMINI_API_KEY}"
+            )
+            self.code = 400
+            self.status = "INVALID_ARGUMENT"
+
+    fake_sdk = _FakeSDKClient(
+        lambda attempt, *args, **kwargs: (_ for _ in ()).throw(_Schema400())
+        if attempt == 1
+        else SimpleNamespace(text=valid_json)
+    )
+    client = GeminiClient(_make_settings(), sdk_client=fake_sdk, sleep_fn=lambda _: None, max_attempts=2)
+    parsed, _ = client.generate_structured(
+        "prompt-marker",
+        "client-text-marker",
+        response_schema=Call1Output,
+        model_id="gemini-3.5-flash-lite",
+        stage="call1",
+        request_id="req_schema_ok_01",
+    )
+    assert isinstance(parsed, Call1Output)
+    assert len(fake_sdk.models.calls) == 2
+
+    records = [json.loads(r.getMessage()) for r in caplog.records if r.name == "briefready.gemini"]
+    assert len(records) == 1
+    assert records[0]["upstream_http_status"] == 400
+    assert records[0]["upstream_status_category"] == "SCHEMA_CONSTRAINT_REJECTED"
+    assert records[0]["retryable"] is True
+    assert FAKE_GEMINI_API_KEY not in caplog.text
+
+    # Logging failure must never break normalized GeminiServiceError handling
+    def _broken_warning(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("log sink crashed")
+
+    monkeypatch.setattr(gemini_client_mod.logger, "warning", _broken_warning)
+    broken_sdk = _FakeSDKClient(lambda *_args, **_kwargs: (_ for _ in ()).throw(_ServiceUnavailableError()))
+    resilient_client = GeminiClient(
+        _make_settings(), sdk_client=broken_sdk, sleep_fn=lambda _: None, max_attempts=2
+    )
+    with pytest.raises(GeminiServiceError) as err_info:
+        resilient_client.generate_structured(
+            "sys",
+            "user",
+            response_schema=Call1Output,
+            model_id="gemini-3.5-flash-lite",
+            stage="call1",
+            request_id="req_broken_log",
+        )
+    assert _error_code_value(err_info.value) == "LLM_UNAVAILABLE"
+    assert err_info.value.retryable is True

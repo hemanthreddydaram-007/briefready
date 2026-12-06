@@ -150,7 +150,7 @@ def _execute_call2_and_build(
                 code=ErrorCode.LLM_UNAVAILABLE,
                 status_code=503,
                 message="Gemini Call 2 model is not configured.",
-                retryable=True,
+                retryable=False,
             )
         call2_sys, call2_user = build_call2_prompt(raw_text, pre_audit_items)
         call2_output, call2_latency_ms = client.generate_structured(
@@ -158,6 +158,8 @@ def _execute_call2_and_build(
             call2_user,
             response_schema=Call2AuditOutput,
             model_id=call2_model,
+            stage="call2",
+            request_id=request_id,
         )
         final_items = apply_call2_audit(pre_audit_items, call2_output)
     except (GeminiServiceError, AuditGateError) as exc:
@@ -206,10 +208,13 @@ def analyze_request(
     raw_text: str,
     settings: Settings,
     gemini_client: Optional[GeminiClient] = None,
+    request_id: Optional[str] = None,
 ) -> AnalyzeResponse:
     """Execute Call 1 extraction, verbatim evidence verification, Call 2 audit, and brief build."""
     request_started_at = time.monotonic()
-    request_id = f"req_{uuid4().hex[:16]}"
+    resolved_request_id = (
+        request_id.strip() if isinstance(request_id, str) and request_id.strip() else f"req_{uuid4().hex[:16]}"
+    )
     client = gemini_client if gemini_client is not None else GeminiClient(settings)
 
     call1_sys, call1_user = build_call1_prompt(raw_text)
@@ -218,12 +223,14 @@ def analyze_request(
         call1_user,
         response_schema=Call1Output,
         model_id=settings.gemini_call1_model,
+        stage="call1",
+        request_id=resolved_request_id,
     )
     pre_audit_items = verify_call1_evidence(raw_text, call1_output)
     model_call1 = (settings.gemini_call1_model or "").strip() or "unconfigured"
 
     return _execute_call2_and_build(
-        request_id=request_id,
+        request_id=resolved_request_id,
         raw_text=raw_text,
         project_type_detected=call1_output.project_type_detected,
         pre_audit_items=pre_audit_items,

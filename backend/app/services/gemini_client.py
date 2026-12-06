@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 import time
-from typing import Any, Callable, Optional, TypeVar
+from typing import Any, Callable, Literal, Optional, TypeVar
 
 import httpx
 from google import genai
@@ -19,6 +21,10 @@ T = TypeVar("T", bound=BaseModel)
 MAX_ALLOWED_ATTEMPTS = 2
 DEFAULT_RETRY_DELAY_SECONDS = 0.25
 MAX_RETRY_DELAY_SECONDS = 1.0
+
+logger = logging.getLogger("briefready.gemini")
+_SAFE_STATUS_TOKEN_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,40}$")
+GeminiCallStage = Literal["call1", "call2", "unknown"]
 
 _GEMINI_STRIPPED_SCHEMA_KEYS: frozenset[str] = frozenset(
     {
@@ -109,9 +115,86 @@ def _extract_status_code(exc: Exception) -> Optional[int]:
     """Extract an integer HTTP status code from a real or mocked provider error."""
     for attr in ("code", "status_code"):
         val = getattr(exc, attr, None)
-        if isinstance(val, int):
+        if isinstance(val, int) and not isinstance(val, bool):
             return val
     return None
+
+
+def _safe_upstream_status_category(
+    exc: Exception,
+    *,
+    upstream_http_status: Optional[int],
+    schema_constraint_rejected: bool = False,
+) -> str:
+    """Return a bounded, secret-safe status category without reading raw exception messages."""
+    if schema_constraint_rejected:
+        return "SCHEMA_CONSTRAINT_REJECTED"
+
+    raw_status = getattr(exc, "status", None)
+    if isinstance(raw_status, str):
+        candidate = raw_status.strip()
+        if _SAFE_STATUS_TOKEN_RE.fullmatch(candidate):
+            return candidate
+
+    status_map = {
+        400: "INVALID_ARGUMENT",
+        401: "UNAUTHENTICATED",
+        403: "PERMISSION_DENIED",
+        404: "NOT_FOUND",
+        408: "DEADLINE_EXCEEDED",
+        429: "RESOURCE_EXHAUSTED",
+        500: "INTERNAL",
+        502: "BAD_GATEWAY",
+        503: "UNAVAILABLE",
+        504: "DEADLINE_EXCEEDED",
+    }
+    if upstream_http_status in status_map:
+        return status_map[upstream_http_status]
+    if upstream_http_status is not None:
+        if 400 <= upstream_http_status < 500:
+            return "HTTP_4XX"
+        if 500 <= upstream_http_status < 600:
+            return "HTTP_5XX"
+
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return "DEADLINE_EXCEEDED"
+    if isinstance(exc, (httpx.HTTPError, OSError)):
+        return "NETWORK_ERROR"
+    if isinstance(exc, (ValidationError, json.JSONDecodeError, ValueError, TypeError)):
+        return "INVALID_STRUCTURED_RESPONSE"
+    return "UNKNOWN_ERROR"
+
+
+def _emit_gemini_failure_log(
+    *,
+    request_id: Optional[str],
+    stage: GeminiCallStage,
+    model: str,
+    exception_class: str,
+    upstream_http_status: Optional[int],
+    upstream_status_category: str,
+    retry_attempt: int,
+    retryable: bool,
+    duration_ms: int,
+) -> None:
+    """Emit a safe, structured `gemini_request_failed` server log without risking request crashes."""
+    payload = {
+        "event": "gemini_request_failed",
+        "request_id": request_id,
+        "stage": stage,
+        "model": model,
+        "exception_class": exception_class,
+        "upstream_http_status": upstream_http_status,
+        "upstream_status_category": upstream_status_category,
+        "retry_attempt": retry_attempt,
+        "retryable": retryable,
+        "duration_ms": duration_ms,
+    }
+    try:
+        logger.warning(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    except Exception:
+        # Logging failures must never obscure or crash API error handling.
+        pass
 
 
 def _extract_retry_after_seconds(exc: Exception) -> Optional[int]:
@@ -169,7 +252,7 @@ def _map_api_error(exc: Exception) -> tuple[GeminiServiceError, bool]:
             code=ErrorCode.LLM_UNAVAILABLE,
             status_code=503,
             message="The analysis service request could not be completed.",
-            retryable=True,
+            retryable=False,
         ),
         False,
     )
@@ -213,6 +296,9 @@ class GeminiClient:
         user_content: str,
         response_schema: type[T],
         model_id: Optional[str] = None,
+        *,
+        stage: GeminiCallStage = "unknown",
+        request_id: Optional[str] = None,
     ) -> tuple[T, int]:
         """Generate and validate a structured Pydantic model from Gemini with bounded retry."""
         api_key = (self._settings.gemini_api_key or "").strip()
@@ -220,11 +306,22 @@ class GeminiClient:
             model_id if model_id is not None else (self._settings.gemini_call1_model or "")
         ).strip()
         if not api_key or not resolved_model:
+            _emit_gemini_failure_log(
+                request_id=request_id,
+                stage=stage,
+                model=resolved_model,
+                exception_class="ConfigurationError",
+                upstream_http_status=None,
+                upstream_status_category="MISCONFIGURED",
+                retry_attempt=0,
+                retryable=False,
+                duration_ms=0,
+            )
             raise GeminiServiceError(
                 code=ErrorCode.LLM_UNAVAILABLE,
                 status_code=503,
                 message="Gemini analysis service is not configured.",
-                retryable=True,
+                retryable=False,
             )
 
         timeout_ms = max(1, int(round(self._settings.gemini_timeout_seconds * 1000)))
@@ -241,6 +338,7 @@ class GeminiClient:
         last_error: Optional[GeminiServiceError] = None
 
         for attempt in range(1, self._max_attempts + 1):
+            attempt_started_at = time.monotonic()
             should_retry = False
             config_kwargs: dict[str, Any] = {
                 "system_instruction": system_instruction,
@@ -252,6 +350,8 @@ class GeminiClient:
                 config_kwargs["response_json_schema"] = sanitized_json_schema
             config = types.GenerateContentConfig(**config_kwargs)
 
+            failed_exc: Optional[Exception] = None
+            schema_constraint_rejected = False
             try:
                 response = client.models.generate_content(
                     model=resolved_model,
@@ -259,8 +359,10 @@ class GeminiClient:
                     config=config,
                 )
             except genai_errors.APIError as exc:
+                failed_exc = exc
                 if use_json_schema and _is_schema_constraint_error(exc):
                     use_json_schema = False
+                    schema_constraint_rejected = True
                     last_error = GeminiServiceError(
                         code=ErrorCode.LLM_INVALID_OUTPUT,
                         status_code=502,
@@ -270,7 +372,8 @@ class GeminiClient:
                     should_retry = True
                 else:
                     last_error, should_retry = _map_api_error(exc)
-            except (TimeoutError, httpx.TimeoutException):
+            except (TimeoutError, httpx.TimeoutException) as exc:
+                failed_exc = exc
                 last_error = GeminiServiceError(
                     code=ErrorCode.LLM_TIMEOUT,
                     status_code=504,
@@ -278,7 +381,8 @@ class GeminiClient:
                     retryable=True,
                 )
                 should_retry = True
-            except (httpx.HTTPError, OSError):
+            except (httpx.HTTPError, OSError) as exc:
+                failed_exc = exc
                 last_error = GeminiServiceError(
                     code=ErrorCode.LLM_UNAVAILABLE,
                     status_code=503,
@@ -286,7 +390,8 @@ class GeminiClient:
                     retryable=True,
                 )
                 should_retry = True
-            except (ValidationError, json.JSONDecodeError):
+            except (ValidationError, json.JSONDecodeError) as exc:
+                failed_exc = exc
                 last_error = GeminiServiceError(
                     code=ErrorCode.LLM_INVALID_OUTPUT,
                     status_code=502,
@@ -295,8 +400,10 @@ class GeminiClient:
                 )
                 should_retry = True
             except Exception as exc:
+                failed_exc = exc
                 if use_json_schema and _is_schema_constraint_error(exc):
                     use_json_schema = False
+                    schema_constraint_rejected = True
                     last_error = GeminiServiceError(
                         code=ErrorCode.LLM_INVALID_OUTPUT,
                         status_code=502,
@@ -319,7 +426,8 @@ class GeminiClient:
                     validated = _validate_structured_response(response, response_schema)
                     latency_ms = max(0, int(round((time.monotonic() - started_at) * 1000)))
                     return validated, latency_ms
-                except (ValidationError, json.JSONDecodeError, ValueError, TypeError):
+                except (ValidationError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                    failed_exc = exc
                     last_error = GeminiServiceError(
                         code=ErrorCode.LLM_INVALID_OUTPUT,
                         status_code=502,
@@ -327,6 +435,24 @@ class GeminiClient:
                         retryable=True,
                     )
                     should_retry = True
+
+            if failed_exc is not None and last_error is not None:
+                upstream_status = _extract_status_code(failed_exc)
+                _emit_gemini_failure_log(
+                    request_id=request_id,
+                    stage=stage,
+                    model=resolved_model,
+                    exception_class=type(failed_exc).__name__,
+                    upstream_http_status=upstream_status,
+                    upstream_status_category=_safe_upstream_status_category(
+                        failed_exc,
+                        upstream_http_status=upstream_status,
+                        schema_constraint_rejected=schema_constraint_rejected,
+                    ),
+                    retry_attempt=attempt,
+                    retryable=last_error.retryable,
+                    duration_ms=max(0, int(round((time.monotonic() - attempt_started_at) * 1000))),
+                )
 
             if not should_retry or attempt >= self._max_attempts:
                 break

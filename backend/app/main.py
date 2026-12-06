@@ -99,6 +99,8 @@ class BodySizeLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        _get_scope_request_id(scope)
+
         method = str(scope.get("method", "")).upper()
         if method not in BODY_GUARDED_METHODS:
             await self.app(scope, receive, send)

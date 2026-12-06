@@ -1007,3 +1007,100 @@ def test_post_retry_audit_rejects_invalid_hmac_hash_expired_and_malformed_schema
     # Zero AI calls triggered by any rejected retry-audit request
     assert len(fake_sdk.models.call1_calls) == 0
     assert len(fake_sdk.models.call2_calls) == 0
+
+
+def test_endpoints_log_call1_and_call2_stage_models_with_safe_redaction(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Call 1 permanent 403 logs stage=call1 with retryable=False; Call 2 404 logs stage=call2 and degrades safely."""
+    from google.genai import errors as genai_errors
+
+    caplog.set_level(logging.WARNING, logger="briefready.gemini")
+    client_secret_text = "Build custom CRM for Acme Corp PRIVATE_CLIENT_REQUEST_9988"
+
+    # 1. Call 1 permanent 403 -> HTTP 503 retryable=False, stage=call1, Call 2 not called
+    call1_err = genai_errors.ClientError(
+        403,
+        {
+            "error": {
+                "code": 403,
+                "status": "PERMISSION_DENIED",
+                "message": f"API key rejected {FAKE_GEMINI_API_KEY} for {client_secret_text}",
+            }
+        },
+    )
+    settings_c1 = Settings(
+        _env_file=None,
+        retry_snapshot_hmac_secret=VALID_TEST_HMAC_SECRET,
+        gemini_api_key=FAKE_GEMINI_API_KEY,
+        gemini_call1_model="gemini-3.5-flash-lite",
+        gemini_call2_model="gemini-3.1-flash-lite",
+    )
+    app_c1 = create_app(settings_c1)
+    sdk_c1 = _DualCallFakeSDK(
+        lambda *_a, **_kw: (_ for _ in ()).throw(call1_err),
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("Call 2 must not be invoked")),
+    )
+    app_c1.state.gemini_client = GeminiClient(settings_c1, sdk_client=sdk_c1, sleep_fn=lambda _: None, max_attempts=2)
+
+    resp_c1 = TestClient(app_c1).post("/api/analyze", json={"raw_text": client_secret_text})
+    assert resp_c1.status_code == 503
+    err_body = ErrorResponse.model_validate(resp_c1.json())
+    assert err_body.error.code == ErrorCode.LLM_UNAVAILABLE
+    assert err_body.error.retryable is False
+    assert "PERMISSION_DENIED" not in resp_c1.text
+    assert FAKE_GEMINI_API_KEY not in resp_c1.text
+    assert VALID_TEST_HMAC_SECRET not in resp_c1.text
+
+    c1_logs = [json.loads(r.getMessage()) for r in caplog.records if r.name == "briefready.gemini"]
+    assert len(c1_logs) == 1
+    assert c1_logs[0]["event"] == "gemini_request_failed"
+    assert c1_logs[0]["request_id"] == err_body.request_id
+    assert c1_logs[0]["stage"] == "call1"
+    assert c1_logs[0]["model"] == "gemini-3.5-flash-lite"
+    assert c1_logs[0]["exception_class"] == "ClientError"
+    assert c1_logs[0]["upstream_http_status"] == 403
+    assert c1_logs[0]["upstream_status_category"] == "PERMISSION_DENIED"
+    assert c1_logs[0]["retry_attempt"] == 1
+    assert c1_logs[0]["retryable"] is False
+
+    # 2. Call 1 succeeds, Call 2 permanent 404 -> 200 unavailable + stage=call2 model=gemini-3.1-flash-lite
+    caplog.clear()
+    call2_err = genai_errors.ClientError(
+        404,
+        {
+            "error": {
+                "code": 404,
+                "status": "NOT_FOUND",
+                "message": f"Model not found {FAKE_GEMINI_API_KEY}",
+            }
+        },
+    )
+    app_c2 = create_app(settings_c1)
+    sdk_c2 = _DualCallFakeSDK(
+        lambda *_a, **_kw: SimpleNamespace(text=json.dumps(_simple_call1_payload())),
+        lambda *_a, **_kw: (_ for _ in ()).throw(call2_err),
+    )
+    app_c2.state.gemini_client = GeminiClient(settings_c1, sdk_client=sdk_c2, sleep_fn=lambda _: None, max_attempts=2)
+
+    resp_c2 = TestClient(app_c2).post("/api/analyze", json={"raw_text": "Create a mobile-friendly site ASAP."})
+    assert resp_c2.status_code == 200
+    parsed_c2 = AnalyzeResponse.model_validate(resp_c2.json())
+    assert parsed_c2.audit_status == AuditStatus.UNAVAILABLE
+    assert parsed_c2.meta.model_call1 == "gemini-3.5-flash-lite"
+    assert parsed_c2.meta.model_call2 == "gemini-3.1-flash-lite"
+    assert parsed_c2.meta.audit_failure_code == AuditFailureCode.LLM_UNAVAILABLE
+    assert "NOT_FOUND" not in resp_c2.text
+
+    c2_logs = [json.loads(r.getMessage()) for r in caplog.records if r.name == "briefready.gemini"]
+    assert len(c2_logs) == 1
+    assert c2_logs[0]["event"] == "gemini_request_failed"
+    assert c2_logs[0]["request_id"] == parsed_c2.request_id
+    assert c2_logs[0]["stage"] == "call2"
+    assert c2_logs[0]["model"] == "gemini-3.1-flash-lite"
+    assert c2_logs[0]["upstream_http_status"] == 404
+    assert c2_logs[0]["upstream_status_category"] == "NOT_FOUND"
+    assert c2_logs[0]["retryable"] is False
+
+    for forbidden in (FAKE_GEMINI_API_KEY, VALID_TEST_HMAC_SECRET, client_secret_text):
+        assert forbidden not in caplog.text
