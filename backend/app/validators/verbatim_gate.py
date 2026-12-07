@@ -2,15 +2,30 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import re
+
 from app.schemas.contract import (
     Call1CandidateItem,
     Call1Output,
+    EvidenceCandidate,
     EvidenceLabel,
     EvidenceRef,
     PreAuditRequirementItem,
     PrimaryStatus,
     RequirementFlag,
 )
+
+logger = logging.getLogger("briefready.verbatim_gate")
+
+REASON_MISSING_EVIDENCE_CANDIDATE = "missing_evidence_candidate"
+REASON_PHRASE_NOT_FOUND_IN_SOURCE = "phrase_not_found_in_source"
+REASON_CONTEXT_NOT_FOUND_IN_SOURCE = "context_not_found_in_source"
+REASON_PHRASE_NOT_FOUND_IN_CONTEXT = "phrase_not_found_in_context"
+
+_SAFE_CORRELATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_SAFE_ITEM_ID_PATTERN = re.compile(r"^r[1-9][0-9]{0,3}$")
 
 SOURCE_MATCH_FAILED_REASON = (
     "Source evidence could not be matched verbatim against the original input; human review is required."
@@ -19,6 +34,65 @@ AMBIGUOUS_CONTEXT_REASON = (
     "Matched source phrase or surrounding context appears multiple times and cannot be uniquely isolated; "
     "human review is required before semantic audit."
 )
+
+
+def _sanitize_correlation_id(value: str | None) -> str | None:
+    """Return a bounded safe identifier or 'redacted' so logs never echo untrusted text."""
+    if not value:
+        return None
+    stripped = value.strip()
+    if _SAFE_CORRELATION_ID_PATTERN.fullmatch(stripped):
+        return stripped
+    return "redacted"
+
+
+def _sanitize_item_id(value: str | None) -> str | None:
+    """Return strictly allowlisted requirement IDs (e.g. 'r1', 'r123'), redacting all other values."""
+    if value is None:
+        return None
+    if isinstance(value, str) and _SAFE_ITEM_ID_PATTERN.fullmatch(value):
+        return value
+    return "redacted"
+
+
+def _classify_evidence_failure_reasons(
+    raw_text: str,
+    candidate: EvidenceCandidate | None,
+) -> list[str]:
+    """Return ordered safe diagnostic reason codes explaining why exact evidence failed."""
+    if candidate is None:
+        return [REASON_MISSING_EVIDENCE_CANDIDATE]
+
+    reasons: list[str] = []
+    if candidate.verbatim_phrase not in raw_text:
+        reasons.append(REASON_PHRASE_NOT_FOUND_IN_SOURCE)
+    if candidate.surrounding_context not in raw_text:
+        reasons.append(REASON_CONTEXT_NOT_FOUND_IN_SOURCE)
+    if candidate.verbatim_phrase not in candidate.surrounding_context:
+        reasons.append(REASON_PHRASE_NOT_FOUND_IN_CONTEXT)
+    return reasons
+
+
+def _emit_evidence_failure_log(
+    *,
+    request_id: str | None,
+    item: Call1CandidateItem,
+    reason_codes: list[str],
+) -> None:
+    """Emit a safe structured diagnostic warning containing only reason codes and IDs."""
+    try:
+        payload = {
+            "event": "verbatim_evidence_verification_failed",
+            "request_id": _sanitize_correlation_id(request_id),
+            "item_id": _sanitize_item_id(item.id),
+            "candidate_status": item.status.value,
+            "reason_code": reason_codes[0],
+            "reason_codes": reason_codes,
+        }
+        logger.warning(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    except Exception:
+        # Diagnostics must never break request handling.
+        pass
 
 
 def _with_flag(flags: list[RequirementFlag], flag: RequirementFlag) -> list[RequirementFlag]:
@@ -43,7 +117,12 @@ def count_overlapping(haystack: str, needle: str) -> int:
     return count
 
 
-def verify_candidate_item(raw_text: str, item: Call1CandidateItem) -> PreAuditRequirementItem:
+def verify_candidate_item(
+    raw_text: str,
+    item: Call1CandidateItem,
+    *,
+    request_id: str | None = None,
+) -> PreAuditRequirementItem:
     """Verify a single Call 1 candidate item against exact `raw_text` without normalization or offsets."""
     if item.status == PrimaryStatus.MISSING:
         return PreAuditRequirementItem(
@@ -60,13 +139,13 @@ def verify_candidate_item(raw_text: str, item: Call1CandidateItem) -> PreAuditRe
         )
 
     candidate = item.evidence_candidate
-    exact_match_ok = (
-        candidate is not None
-        and candidate.verbatim_phrase in raw_text
-        and candidate.surrounding_context in raw_text
-        and candidate.verbatim_phrase in candidate.surrounding_context
-    )
-    if not exact_match_ok:
+    failure_reasons = _classify_evidence_failure_reasons(raw_text, candidate)
+    if failure_reasons:
+        _emit_evidence_failure_log(
+            request_id=request_id,
+            item=item,
+            reason_codes=failure_reasons,
+        )
         existing_reason = (
             item.unresolved_reason.strip()
             if item.unresolved_reason and item.unresolved_reason.strip()
@@ -140,6 +219,14 @@ def verify_candidate_item(raw_text: str, item: Call1CandidateItem) -> PreAuditRe
     )
 
 
-def verify_call1_evidence(raw_text: str, call1_output: Call1Output) -> list[PreAuditRequirementItem]:
+def verify_call1_evidence(
+    raw_text: str,
+    call1_output: Call1Output,
+    *,
+    request_id: str | None = None,
+) -> list[PreAuditRequirementItem]:
     """Verify all Call 1 candidate items against exact `raw_text`, returning PreAuditRequirementItem list."""
-    return [verify_candidate_item(raw_text, item) for item in call1_output.candidate_items]
+    return [
+        verify_candidate_item(raw_text, item, request_id=request_id)
+        for item in call1_output.candidate_items
+    ]

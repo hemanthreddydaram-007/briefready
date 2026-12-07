@@ -1061,3 +1061,23 @@ def test_call1_prompt_excludes_delimiters_and_separates_summary_from_evidence_en
     assert pre_items[1].evidence is not None
     assert pre_items[1].evidence.verbatim_phrase == "completed as soon as possible"
     assert pre_items[1].evidence_label is None
+
+
+def test_call1_prompt_enforces_phase_xi_evidence_copying_rules() -> None:
+    """Call 1 system and user prompts separate summary normalization from exact verbatim copying."""
+    from app.prompts.call1 import CALL1_SYSTEM_INSTRUCTION
+
+    sys_prompt, user_prompt = build_call1_prompt("I need everything completed as soon as possible.")
+    assert sys_prompt == CALL1_SYSTEM_INSTRUCTION
+
+    # Normalized human-readable summary allowed, but never copied into evidence_candidate.
+    assert "normalized, human-readable" in sys_prompt
+    assert "NEVER copy `verbatim_phrase` or `surrounding_context` from the `summary` field" in sys_prompt
+    assert "NEVER repair capitalization/grammar, rewrite, paraphrase, truncate, normalize, or invent text" in sys_prompt
+    assert "MUST contain the complete `verbatim_phrase` verbatim" in sys_prompt
+
+    # User prompt reinforces all core copying invariants right next to the untrusted block.
+    assert "NEVER copy `evidence_candidate` from `summary`" in user_prompt
+    assert "character-for-character" in user_prompt
+    assert "exact contiguous substring" in user_prompt
+    assert "Never repair, rewrite, paraphrase, invent text" in user_prompt

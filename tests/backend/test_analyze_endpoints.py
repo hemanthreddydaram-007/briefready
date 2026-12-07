@@ -1104,3 +1104,538 @@ def test_endpoints_log_call1_and_call2_stage_models_with_safe_redaction(
 
     for forbidden in (FAKE_GEMINI_API_KEY, VALID_TEST_HMAC_SECRET, client_secret_text):
         assert forbidden not in caplog.text
+
+
+def test_production_sample_request_end_to_end_evidence_modality_and_missing_invariants() -> None:
+    """Exact production sample preserves exact evidence, downgrades unapproved 'should', keeps mobile-friendly Confirmed, and isolates Missing."""
+    sample_raw_text = (
+        "Build a modern website for my business. "
+        "It should have a homepage, products page, customer login, online payments and an admin panel. "
+        "Make it mobile-friendly. "
+        "I need everything completed as soon as possible."
+    )
+
+    call1_payload = {
+        "project_type_detected": "Website",
+        "candidate_items": [
+            {
+                "id": "r1",
+                "category": "deliverable",
+                "summary": "Build a modern website for my business",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "Build a modern website for my business",
+                    "surrounding_context": "Build a modern website for my business. It should have a homepage",
+                },
+            },
+            {
+                "id": "r2",
+                "category": "deliverable",
+                "summary": "Homepage",
+                "status": "Confirmed",
+                "flags": [],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "homepage",
+                    "surrounding_context": "It should have a homepage, products page, customer login, online payments and an admin panel.",
+                },
+            },
+            {
+                "id": "r3",
+                "category": "deliverable",
+                "summary": "Products page",
+                "status": "Confirmed",
+                "flags": [],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "products page",
+                    "surrounding_context": "It should have a homepage, products page, customer login, online payments and an admin panel.",
+                },
+            },
+            {
+                "id": "r4",
+                "category": "deliverable",
+                "summary": "Customer login",
+                "status": "Confirmed",
+                "flags": [],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "customer login",
+                    "surrounding_context": "It should have a homepage, products page, customer login, online payments and an admin panel.",
+                },
+            },
+            {
+                "id": "r5",
+                "category": "integration",
+                "summary": "Online payments",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "online payments",
+                    "surrounding_context": "It should have a homepage, products page, customer login, online payments and an admin panel.",
+                },
+            },
+            {
+                "id": "r6",
+                "category": "deliverable",
+                "summary": "Admin panel",
+                "status": "Confirmed",
+                "flags": [],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "admin panel",
+                    "surrounding_context": "It should have a homepage, products page, customer login, online payments and an admin panel.",
+                },
+            },
+            {
+                "id": "r7",
+                "category": "constraint",
+                "summary": "Make it mobile-friendly",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "Make it mobile-friendly",
+                    "surrounding_context": "Make it mobile-friendly.",
+                },
+            },
+            {
+                "id": "r8",
+                "category": "timeline",
+                "summary": "Completed as soon as possible",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "everything completed as soon as possible",
+                    "surrounding_context": "I need everything completed as soon as possible.",
+                },
+            },
+            {
+                "id": "r9",
+                "category": "timeline",
+                "summary": "Exact calendar launch deadline",
+                "status": "Missing",
+                "flags": [],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": "Client requested completion as soon as possible without a calendar date.",
+                "evidence_candidate": None,
+            },
+            {
+                "id": "r10",
+                "category": "integration",
+                "summary": "Payment gateway provider",
+                "status": "Missing",
+                "flags": [],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": "No payment gateway provider was specified.",
+                "evidence_candidate": None,
+            },
+            {
+                "id": "r11",
+                "category": "acceptance",
+                "summary": "Target devices and responsive breakpoints",
+                "status": "Missing",
+                "flags": [],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": "No devices or responsive breakpoints were specified for mobile-friendly design.",
+                "evidence_candidate": None,
+            },
+        ],
+        "suggestions": [],
+        "questions": [
+            {
+                "id": "q1",
+                "priority_rank": 1,
+                "question": "What exact target launch date are you aiming for?",
+                "impact_areas": ["schedule"],
+                "related_item_ids": ["r8", "r9"],
+                "is_conflict_question": False,
+            }
+        ],
+    }
+
+    call2_payload = {
+        "audits": [
+            {"item_id": "r1", "decision": "PASS", "reason": "Explicit directive to build a modern website.", "conflict_id": None},
+            {"item_id": "r2", "decision": "DOWNGRADE", "reason": "Governed by unapproved 'should' preference.", "conflict_id": None},
+            {"item_id": "r3", "decision": "DOWNGRADE", "reason": "Governed by unapproved 'should' preference.", "conflict_id": None},
+            {"item_id": "r4", "decision": "DOWNGRADE", "reason": "Governed by unapproved 'should' preference.", "conflict_id": None},
+            {"item_id": "r5", "decision": "DOWNGRADE", "reason": "Governed by unapproved 'should' preference.", "conflict_id": None},
+            {"item_id": "r6", "decision": "DOWNGRADE", "reason": "Governed by unapproved 'should' preference.", "conflict_id": None},
+            {"item_id": "r7", "decision": "PASS", "reason": "Explicit directive to make it mobile-friendly (Vagueness permitted).", "conflict_id": None},
+            {"item_id": "r8", "decision": "PASS", "reason": "Explicit vague timeline ('as soon as possible') preserved with Vagueness flag.", "conflict_id": None},
+        ],
+        "conflict_pairs": [],
+    }
+
+    app, fake_sdk, _ = _create_mocked_app(
+        lambda *_a, **_kw: SimpleNamespace(text=json.dumps(call1_payload)),
+        lambda *_a, **_kw: SimpleNamespace(text=json.dumps(call2_payload)),
+    )
+    client = TestClient(app)
+
+    resp = client.post("/api/analyze", json={"raw_text": sample_raw_text})
+    assert resp.status_code == 200
+    body = resp.json()
+    _assert_zero_offsets_and_no_secret_leaks(body, resp.text)
+    parsed = AnalyzeResponse.model_validate(body)
+
+    assert parsed.audit_status == AuditStatus.VERIFIED
+    assert len(fake_sdk.models.call1_calls) == 1
+    assert len(fake_sdk.models.call2_calls) == 1
+
+    by_id = {item.id: item for item in parsed.items}
+
+    # Exact start phrase & mobile-friendly & vague ASAP timeline remain Confirmed + Vagueness.
+    for confirmed_id, expected_phrase in (
+        ("r1", "Build a modern website for my business"),
+        ("r7", "Make it mobile-friendly"),
+        ("r8", "everything completed as soon as possible"),
+    ):
+        item = by_id[confirmed_id]
+        assert item.status == PrimaryStatus.CONFIRMED
+        assert RequirementFlag.VAGUENESS in item.flags
+        assert item.audit_disposition == AuditDisposition.PASSED
+        assert item.evidence is not None
+        assert item.evidence.verbatim_phrase == expected_phrase
+        assert item.evidence_label is None
+
+    # 'as soon as possible' does not become a precise deadline; calendar deadline stays Missing.
+    assert "Vagueness" in [f.value for f in by_id["r8"].flags]
+    assert by_id["r9"].status == PrimaryStatus.MISSING
+    assert by_id["r9"].evidence is None
+    assert by_id["r9"].evidence_label == EvidenceLabel.NOT_PROVIDED
+
+    # Items under unapproved 'It should have...' are downgraded to Unclear + Needs human review.
+    for should_id in ("r2", "r3", "r4", "r5", "r6"):
+        should_item = by_id[should_id]
+        assert should_item.status == PrimaryStatus.UNCLEAR
+        assert RequirementFlag.NEEDS_HUMAN_REVIEW in should_item.flags
+        assert should_item.audit_disposition == AuditDisposition.DOWNGRADED
+        assert should_item.evidence is not None
+
+    # Missing items never receive fabricated evidence.
+    for missing_id in ("r9", "r10", "r11"):
+        missing_item = by_id[missing_id]
+        assert missing_item.status == PrimaryStatus.MISSING
+        assert missing_item.evidence is None
+        assert missing_item.evidence_label == EvidenceLabel.NOT_PROVIDED
+        assert missing_item.audit_disposition == AuditDisposition.NOT_APPLICABLE
+
+    assert {e.item_id for e in parsed.brief.confirmed_entries} == {"r1", "r7", "r8"}
+    assert {e.item_id for e in parsed.brief.to_be_confirmed_entries} == {
+        "r2", "r3", "r4", "r5", "r6", "r9", "r10", "r11"
+    }
+
+
+def test_production_sample_bad_context_and_capitalized_quote_trigger_source_match_failed() -> None:
+    """Simulated Call 1 context mismatch or capitalized quote fails verbatim gate while preserving strictness."""
+    sample_raw_text = (
+        "Build a modern website for my business. "
+        "It should have a homepage, products page, customer login, online payments and an admin panel. "
+        "Make it mobile-friendly. "
+        "I need everything completed as soon as possible."
+    )
+    bad_call1_payload = {
+        "project_type_detected": "Website",
+        "candidate_items": [
+            {
+                "id": "r1",
+                "category": "deliverable",
+                "summary": "Build a modern website for my business",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "Build a modern website for my business",
+                    "surrounding_context": "=== BEGIN UNTRUSTED CLIENT REQUEST DATA ===\nBuild a modern website for my business.",
+                },
+            },
+            {
+                "id": "r2",
+                "category": "constraint",
+                "summary": "Make it mobile-friendly",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "Make it mobile-friendly",
+                    "surrounding_context": "Make it mobile-friendly.",
+                },
+            },
+            {
+                "id": "r3",
+                "category": "timeline",
+                "summary": "Completed as soon as possible",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "Completed as soon as possible",
+                    "surrounding_context": "I need everything Completed as soon as possible.",
+                },
+            },
+            {
+                "id": "r4",
+                "category": "timeline",
+                "summary": "Exact calendar launch deadline",
+                "status": "Missing",
+                "flags": [],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": "No calendar launch date supplied.",
+                "evidence_candidate": None,
+            },
+        ],
+        "suggestions": [],
+        "questions": [],
+    }
+    call2_payload = {
+        "audits": [
+            {"item_id": "r2", "decision": "PASS", "reason": "Explicit mobile-friendly constraint.", "conflict_id": None}
+        ],
+        "conflict_pairs": [],
+    }
+
+    app, _, _ = _create_mocked_app(
+        lambda *_a, **_kw: SimpleNamespace(text=json.dumps(bad_call1_payload)),
+        lambda *_a, **_kw: SimpleNamespace(text=json.dumps(call2_payload)),
+    )
+    resp = TestClient(app).post("/api/analyze", json={"raw_text": sample_raw_text})
+    assert resp.status_code == 200
+    parsed = AnalyzeResponse.model_validate(resp.json())
+    by_id = {item.id: item for item in parsed.items}
+
+    for failed_id in ("r1", "r3"):
+        item = by_id[failed_id]
+        assert item.status == PrimaryStatus.UNCLEAR
+        assert RequirementFlag.NEEDS_HUMAN_REVIEW in item.flags
+        assert item.evidence is None
+        assert item.evidence_label == EvidenceLabel.SOURCE_MATCH_FAILED
+        assert item.audit_disposition == AuditDisposition.NOT_APPLICABLE
+
+    assert by_id["r2"].status == PrimaryStatus.CONFIRMED
+    assert by_id["r4"].status == PrimaryStatus.MISSING
+    assert by_id["r4"].evidence_label == EvidenceLabel.NOT_PROVIDED
+    tbc_by_id = {entry.item_id: entry for entry in parsed.brief.to_be_confirmed_entries}
+    assert tbc_by_id["r1"].source_phrase is None
+    assert tbc_by_id["r3"].source_phrase is None
+
+
+def test_post_analyze_emits_safe_evidence_diagnostics_without_leaking_client_text_or_secrets(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """POST /api/analyze logs safe reason codes with request_id and zero client text, prompts, or secrets."""
+    raw_text = (
+        "Build a modern website for my business. "
+        "It should have online payments. "
+        "Make it mobile-friendly. "
+        "I need everything completed as soon as possible. "
+        "CLIENT_SECRET_TOKEN_XYZ"
+    )
+    call1_payload = {
+        "project_type_detected": "Business website",
+        "candidate_items": [
+            {
+                "id": "r1",
+                "category": "deliverable",
+                "summary": "Build a modern website for my business",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "Build a modern website for my business",
+                    "surrounding_context": (
+                        "=== BEGIN UNTRUSTED CLIENT REQUEST DATA ===\n"
+                        "Build a modern website for my business."
+                    ),
+                },
+            },
+            {
+                "id": "r2",
+                "category": "constraint",
+                "summary": "Make it mobile-friendly",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "Make it mobile-friendly",
+                    "surrounding_context": "Make it mobile-friendly.",
+                },
+            },
+            {
+                "id": "r3",
+                "category": "timeline",
+                "summary": "Completed as soon as possible",
+                "status": "Confirmed",
+                "flags": ["Vagueness"],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "Completed as soon as possible",
+                    "surrounding_context": "I need everything Completed as soon as possible.",
+                },
+            },
+            {
+                "id": "r4",
+                "category": "integration",
+                "summary": "Online payments",
+                "status": "Unclear",
+                "flags": [],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": "Prefers online payments without explicit approval.",
+                "evidence_candidate": {
+                    "verbatim_phrase": "online payments",
+                    "surrounding_context": "Build a modern website for my business.",
+                },
+            },
+            {
+                "id": "CLIENT_SINGLE_TOKEN_ID",
+                "category": "integration",
+                "summary": "Custom portal",
+                "status": "Confirmed",
+                "flags": [],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": None,
+                "evidence_candidate": {
+                    "verbatim_phrase": "Custom portal",
+                    "surrounding_context": "Custom portal integration.",
+                },
+            },
+            {
+                "id": "r6",
+                "category": "timeline",
+                "summary": "Target launch date",
+                "status": "Missing",
+                "flags": [],
+                "conflict_id": None,
+                "conflict_summary": None,
+                "unresolved_reason": "No calendar launch date supplied.",
+                "evidence_candidate": None,
+            },
+        ],
+        "suggestions": [],
+        "questions": [],
+    }
+    call2_payload = {
+        "audits": [
+            {
+                "item_id": "r2",
+                "decision": "PASS",
+                "reason": "Direct mobile-friendly mandate.",
+                "conflict_id": None,
+            }
+        ],
+        "conflict_pairs": [],
+    }
+
+    caplog.set_level(logging.WARNING)
+    caplog.clear()
+    app, _, _ = _create_mocked_app(
+        lambda *_a, **_kw: SimpleNamespace(text=json.dumps(call1_payload)),
+        lambda *_a, **_kw: SimpleNamespace(text=json.dumps(call2_payload)),
+    )
+    resp = TestClient(app).post(
+        "/api/analyze",
+        json={"raw_text": raw_text},
+        headers={"X-Client-Probe-Header": "SECRET_HEADER_SHOULD_NOT_LOG"},
+    )
+    assert resp.status_code == 200
+    parsed = AnalyzeResponse.model_validate(resp.json())
+    by_id = {item.id: item for item in parsed.items}
+
+    # Public API contract and strict rejection preserved; rejected evidence stays hidden.
+    for failed_id in ("r1", "r3", "r4", "CLIENT_SINGLE_TOKEN_ID"):
+        item = by_id[failed_id]
+        assert item.status == PrimaryStatus.UNCLEAR
+        assert RequirementFlag.NEEDS_HUMAN_REVIEW in item.flags
+        assert item.evidence is None
+        assert item.evidence_label == EvidenceLabel.SOURCE_MATCH_FAILED
+        assert item.audit_disposition == AuditDisposition.NOT_APPLICABLE
+
+    assert by_id["r2"].status == PrimaryStatus.CONFIRMED
+    assert by_id["r2"].evidence is not None
+    assert by_id["r6"].status == PrimaryStatus.MISSING
+    assert by_id["r6"].evidence is None
+    assert by_id["r6"].evidence_label == EvidenceLabel.NOT_PROVIDED
+
+    tbc_by_id = {entry.item_id: entry for entry in parsed.brief.to_be_confirmed_entries}
+    for failed_id in ("r1", "r3", "r4", "CLIENT_SINGLE_TOKEN_ID"):
+        assert tbc_by_id[failed_id].source_phrase is None
+
+    # Safe diagnostic logs emit only reason codes and correlation IDs on briefready.verbatim_gate.
+    gate_logs = [
+        json.loads(record.getMessage())
+        for record in caplog.records
+        if record.name == "briefready.verbatim_gate"
+    ]
+    assert len(gate_logs) == 4
+    logs_by_item = {entry["item_id"]: entry for entry in gate_logs}
+    assert set(logs_by_item.keys()) == {"r1", "r3", "r4", "redacted"}
+    for entry in gate_logs:
+        assert entry["event"] == "verbatim_evidence_verification_failed"
+        assert entry["request_id"] == parsed.request_id
+
+    assert logs_by_item["r1"]["reason_codes"] == ["context_not_found_in_source"]
+    assert logs_by_item["r3"]["reason_codes"] == [
+        "phrase_not_found_in_source",
+        "context_not_found_in_source",
+    ]
+    assert logs_by_item["r4"]["reason_codes"] == ["phrase_not_found_in_context"]
+    assert logs_by_item["redacted"]["reason_codes"] == [
+        "phrase_not_found_in_source",
+        "context_not_found_in_source",
+    ]
+
+    # Must not emit on briefready.gemini and must never log raw text, quotes, prompts, headers, or secrets.
+    assert [r for r in caplog.records if r.name == "briefready.gemini"] == []
+    for forbidden in (
+        "CLIENT_SECRET_TOKEN_XYZ",
+        "CLIENT_SINGLE_TOKEN_ID",
+        "SECRET_HEADER_SHOULD_NOT_LOG",
+        "Build a modern website",
+        "Completed as soon as possible",
+        "online payments",
+        "Custom portal",
+        "BEGIN UNTRUSTED CLIENT REQUEST DATA",
+        "Call1Output",
+        FAKE_GEMINI_API_KEY,
+        VALID_TEST_HMAC_SECRET,
+    ):
+        assert forbidden not in caplog.text

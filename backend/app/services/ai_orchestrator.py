@@ -226,7 +226,11 @@ def analyze_request(
         stage="call1",
         request_id=resolved_request_id,
     )
-    pre_audit_items = verify_call1_evidence(raw_text, call1_output)
+    pre_audit_items = verify_call1_evidence(
+        raw_text,
+        call1_output,
+        request_id=resolved_request_id,
+    )
     model_call1 = (settings.gemini_call1_model or "").strip() or "unconfigured"
 
     return _execute_call2_and_build(

@@ -4,6 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { ChecklistPanel } from "@/components/brief/ChecklistPanel";
+import { FindingsPanel } from "@/components/findings/FindingsPanel";
 import {
   RequestInputPanel,
   SAMPLE_CLIENT_REQUEST,
@@ -342,4 +343,60 @@ test("successful retry preserves existing freelancer edits and review badge acro
   assert.match(checklistHtml, /Mobile-friendly responsive web app \(verified edit\)/);
   assert.match(checklistHtml, /Freelancer-reviewed — client confirmation pending/);
   assert.match(checklistHtml, /checked/);
+});
+
+test("findings panel: renders exact backend evidence fields when present and Source match failed without fabricating quotes when evidence is null", () => {
+  const sampleItems = [
+    {
+      id: "r1",
+      category: "deliverable" as const,
+      summary: "Build a modern website for my business",
+      status: "Unclear" as const,
+      flags: ["Vagueness" as const, "Needs human review" as const],
+      conflict_id: null,
+      conflict_summary: null,
+      unresolved_reason:
+        "Source evidence could not be matched verbatim against the original input; human review is required.",
+      evidence: null,
+      evidence_label: "Source match failed" as const,
+      audit_disposition: "not_applicable" as const,
+      audit_note: null,
+    },
+    {
+      id: "r2",
+      category: "timeline" as const,
+      summary: "Completed as soon as possible",
+      status: "Confirmed" as const,
+      flags: ["Vagueness" as const],
+      conflict_id: null,
+      conflict_summary: null,
+      unresolved_reason: null,
+      evidence: {
+        verbatim_phrase: "everything completed as soon as possible",
+        surrounding_context: "I need everything completed as soon as possible.",
+        occurrence_count: 1,
+        matched_by_context: true,
+      },
+      evidence_label: null,
+      audit_disposition: "passed" as const,
+      audit_note: "Explicit vague timeline.",
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    React.createElement(FindingsPanel, {
+      items: sampleItems,
+      projectTypeDetected: "Website",
+      rawText: SAMPLE_CLIENT_REQUEST,
+    }),
+  );
+
+  // Source match failed item shows summary and failure notice, without displaying rejected evidence fields.
+  assert.match(html, /Build a modern website for my business/);
+  assert.match(html, /Source match failed/);
+
+  // Grounded item shows normalized summary AND exact backend verbatim_phrase/surrounding_context casing.
+  assert.match(html, /Completed as soon as possible/);
+  assert.match(html, /<span>I need <\/span><mark[^>]*>everything completed as soon as possible<\/mark><span>\.<\/span>/);
+  assert.match(html, /<code[^>]*>everything completed as soon as possible<\/code>/);
 });
