@@ -16,6 +16,11 @@ from app.routes.analyze import router as analyze_router
 from app.routes.health import router as health_router
 from app.schemas.errors import ErrorCode, ErrorDetail, ErrorResponse
 from app.services.gemini_client import GeminiServiceError
+from app.services.rate_limiter import (
+    AnalyzeRateLimitMiddleware,
+    BoundedSlidingWindowRateLimiter,
+    TrustedClientIPResolver,
+)
 from app.services.snapshot_security import RetryRateLimiter, SnapshotSecurityError
 
 BODY_GUARDED_METHODS = frozenset({"POST", "PUT", "PATCH"})
@@ -284,13 +289,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_attempts=resolved_settings.retry_max_attempts_per_snapshot,
         window_seconds=resolved_settings.retry_rate_limit_window_seconds,
     )
+    client_ip_resolver = TrustedClientIPResolver(resolved_settings.trusted_proxy_cidrs_list)
+    analyze_rate_limiter = BoundedSlidingWindowRateLimiter(
+        max_requests=resolved_settings.analyze_rate_limit_max_requests,
+        window_seconds=resolved_settings.analyze_rate_limit_window_seconds,
+        max_keys=resolved_settings.analyze_rate_limit_max_keys,
+    )
+    application.state.client_ip_resolver = client_ip_resolver
+    application.state.analyze_rate_limiter = analyze_rate_limiter
+    application.state.analyze_rate_limit_enabled = resolved_settings.analyze_rate_limit_enabled
 
     _register_exception_handlers(application)
 
-    # Body guard wraps routes; CORS wraps outermost so error responses include CORS headers.
+    # Body guard wraps routes; rate limiter stops abuse before body buffering; CORS wraps outermost.
     application.add_middleware(
         BodySizeLimitMiddleware,
         max_bytes=resolved_settings.max_request_body_bytes,
+    )
+    application.add_middleware(
+        AnalyzeRateLimitMiddleware,
+        limiter=analyze_rate_limiter,
+        ip_resolver=client_ip_resolver,
+        enabled=resolved_settings.analyze_rate_limit_enabled,
+        request_id_getter=_get_scope_request_id,
     )
     application.add_middleware(
         CORSMiddleware,
@@ -298,6 +319,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Content-Type"],
+        expose_headers=[
+            "Retry-After",
+            "RateLimit-Limit",
+            "RateLimit-Remaining",
+            "RateLimit-Reset",
+        ],
     )
 
     application.include_router(health_router)
