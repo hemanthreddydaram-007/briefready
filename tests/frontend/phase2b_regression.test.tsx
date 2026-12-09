@@ -492,7 +492,10 @@ test("results workspace & brief document: renders all 5 accessible tabs, overvie
   assert.match(workspaceHtml, /Confirmed requirements/);
   assert.match(workspaceHtml, /To-be-confirmed requirements/);
   assert.match(workspaceHtml, /Missing decisions/);
+  assert.match(workspaceHtml, /Checklist progress/);
+  assert.match(workspaceHtml, /No omitted client details/);
 
+  let resetItemId: string | null = null;
   const briefHtml = renderToStaticMarkup(
     React.createElement(EditableBriefPanel, {
       result: verified,
@@ -507,10 +510,36 @@ test("results workspace & brief document: renders all 5 accessible tabs, overvie
       },
       checklistCheckedByItemId: {},
       onUpdateEdit: () => {},
+      onResetEdit: (id) => {
+        resetItemId = id;
+      },
     }),
   );
   assert.match(briefHtml, /Project Overview/);
   assert.match(briefHtml, /Confirmed Scope/);
   assert.match(briefHtml, /Freelancer-Reviewed Edits/);
   assert.match(briefHtml, /Edited document line/);
+  assert.match(briefHtml, /aria-label="Revert edit for r1"/);
+  assert.equal(resetItemId, null);
+
+  const findingsEditedHtml = renderToStaticMarkup(
+    React.createElement(FindingsPanel, {
+      items: verified.items,
+      projectTypeDetected: verified.project_type_detected,
+      rawText: SAMPLE_CLIENT_REQUEST,
+      editsByItemId: {
+        r1: {
+          item_id: "r1",
+          original_status: "Confirmed",
+          edited_text: "Edited requirement line",
+          is_freelancer_edited: true,
+          review_badge: FREELANCER_REVIEW_LABEL,
+        },
+      },
+      onUpdateEdit: () => {},
+      onResetEdit: () => {},
+    }),
+  );
+  assert.match(findingsEditedHtml, /Edited requirement line/);
+  assert.match(findingsEditedHtml, /aria-label="Revert edit for r1"/);
 });

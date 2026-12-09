@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, Copy, FileText, Pencil, X } from "lucide-react";
+import { AlertTriangle, Check, Copy, FileText, Pencil, RotateCcw, X } from "lucide-react";
 
 import { StatusBadge } from "@/components/badges/StatusBadge";
 import { Alert } from "@/components/ui/alert";
@@ -34,6 +34,7 @@ export interface EditableBriefPanelProps {
   editsByItemId: Record<string, ClientBriefEditState>;
   checklistCheckedByItemId: Record<string, boolean>;
   onUpdateEdit: (itemId: string, editedText: string) => void;
+  onResetEdit?: (itemId: string) => void;
   disabled?: boolean;
 }
 
@@ -55,6 +56,7 @@ interface BriefEntryRowProps {
   defaultMarker: string | null;
   disabled: boolean;
   onUpdateEdit: (itemId: string, editedText: string) => void;
+  onResetEdit?: (itemId: string) => void;
 }
 
 function BriefEntryRow({
@@ -65,6 +67,7 @@ function BriefEntryRow({
   defaultMarker,
   disabled,
   onUpdateEdit,
+  onResetEdit,
 }: BriefEntryRowProps) {
   const [isEditing, setIsEditing] = useState(false);
   const currentText = editState?.is_freelancer_edited ? editState.edited_text : entry.text;
@@ -122,18 +125,33 @@ function BriefEntryRow({
         </div>
 
         {!isEditing && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={disabled}
-            onClick={handleStartEdit}
-            aria-label={`Edit entry ${entry.item_id}`}
-            className="shrink-0"
-          >
-            <Pencil className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-            Edit
-          </Button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {editState?.is_freelancer_edited && onResetEdit && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={disabled}
+                onClick={() => onResetEdit(entry.item_id)}
+                aria-label={`Revert edit for ${entry.item_id}`}
+                className="text-xs text-[#667085] hover:text-[#171923]"
+              >
+                <RotateCcw className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                Reset
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={disabled}
+              onClick={handleStartEdit}
+              aria-label={`Edit entry ${entry.item_id}`}
+            >
+              <Pencil className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              Edit
+            </Button>
+          </div>
         )}
       </div>
 
@@ -189,6 +207,7 @@ export function EditableBriefPanel({
   editsByItemId,
   checklistCheckedByItemId,
   onUpdateEdit,
+  onResetEdit,
   disabled = false,
 }: EditableBriefPanelProps) {
   const [copyFeedback, setCopyFeedback] = useState<"idle" | "copied" | "error">("idle");
@@ -431,6 +450,7 @@ export function EditableBriefPanel({
                     defaultMarker={section.defaultMarker}
                     disabled={disabled}
                     onUpdateEdit={onUpdateEdit}
+                    onResetEdit={onResetEdit}
                   />
                 ))}
               </ul>

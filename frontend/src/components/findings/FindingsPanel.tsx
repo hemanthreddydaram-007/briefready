@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { AlertCircle, Check, Pencil, ShieldAlert, X } from "lucide-react";
+import { AlertCircle, Check, Pencil, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { StatusBadge } from "@/components/badges/StatusBadge";
 import { QuoteCardList } from "@/components/evidence/QuoteCardList";
 import { Badge } from "@/components/ui/badge";
@@ -30,6 +30,7 @@ export interface FindingsPanelProps {
   rawText?: string;
   editsByItemId?: Record<string, ClientBriefEditState>;
   onUpdateEdit?: (itemId: string, editedText: string) => void;
+  onResetEdit?: (itemId: string) => void;
   editsDisabled?: boolean;
 }
 
@@ -100,12 +101,14 @@ function RequirementItemCard({
   rawText,
   editState,
   onUpdateEdit,
+  onResetEdit,
   editsDisabled = false,
 }: {
   item: RequirementItem;
   rawText?: string;
   editState?: ClientBriefEditState;
   onUpdateEdit?: (itemId: string, editedText: string) => void;
+  onResetEdit?: (itemId: string) => void;
   editsDisabled?: boolean;
 }) {
   const [isEditing, setIsEditing] = useState(false);
@@ -157,6 +160,20 @@ function RequirementItemCard({
           <Badge className="border border-[#E6E8EF] bg-white font-mono text-[11px] text-[#667085]">
             {item.id}
           </Badge>
+          {editState?.is_freelancer_edited && onResetEdit && !isEditing && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={editsDisabled}
+              onClick={() => onResetEdit(item.id)}
+              aria-label={`Revert edit for ${item.id}`}
+              className="min-h-[32px] px-2 text-xs text-[#667085] hover:text-[#171923]"
+            >
+              <RotateCcw className="mr-1 h-3 w-3" aria-hidden="true" />
+              Reset
+            </Button>
+          )}
           {onUpdateEdit && !isEditing && (
             <Button
               type="button"
@@ -276,6 +293,7 @@ export function FindingsPanel({
   rawText,
   editsByItemId,
   onUpdateEdit,
+  onResetEdit,
   editsDisabled = false,
 }: FindingsPanelProps) {
   const [filter, setFilter] = useState<FindingsFilter>("all");
@@ -401,6 +419,7 @@ export function FindingsPanel({
                       rawText={rawText}
                       editState={editsByItemId?.[item.id]}
                       onUpdateEdit={onUpdateEdit}
+                      onResetEdit={onResetEdit}
                       editsDisabled={editsDisabled}
                     />
                   ))}

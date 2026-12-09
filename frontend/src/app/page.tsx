@@ -52,6 +52,7 @@ export default function WorkspacePage() {
     runAnalysis,
     runRetryAudit,
     updateBriefEdit,
+    resetBriefEdit,
     toggleChecklistItem,
   } = useWorkspaceStore();
 
@@ -159,6 +160,7 @@ export default function WorkspacePage() {
             editsByItemId={editsByItemId}
             checklistCheckedByItemId={checklistCheckedByItemId}
             onUpdateEdit={updateBriefEdit}
+            onResetEdit={resetBriefEdit}
             onToggleChecklistItem={toggleChecklistItem}
           />
         )}

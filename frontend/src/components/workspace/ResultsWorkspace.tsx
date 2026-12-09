@@ -39,6 +39,7 @@ export interface ResultsWorkspaceProps {
   editsByItemId: Record<string, ClientBriefEditState>;
   checklistCheckedByItemId: Record<string, boolean>;
   onUpdateEdit: (itemId: string, editedText: string) => void;
+  onResetEdit?: (itemId: string) => void;
   onToggleChecklistItem: (itemId: string) => void;
 }
 
@@ -56,6 +57,7 @@ export function ResultsWorkspace({
   editsByItemId,
   checklistCheckedByItemId,
   onUpdateEdit,
+  onResetEdit,
   onToggleChecklistItem,
 }: ResultsWorkspaceProps) {
   const [activeTab, setActiveTab] = React.useState<WorkspaceTabId>("overview");
@@ -205,8 +207,8 @@ export function ResultsWorkspace({
         </div>
 
         {/* 5.B Compact Summary Overview Strip */}
-        <dl className="mt-4 grid grid-cols-1 divide-y divide-[#E6E8EF] overflow-hidden rounded-[10px] border border-[#E6E8EF] bg-[#F7F8FA] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-          <div className="px-4 py-3">
+        <dl className="mt-4 grid grid-cols-1 gap-px overflow-hidden rounded-[10px] border border-[#E6E8EF] bg-[#E6E8EF] sm:grid-cols-2 lg:grid-cols-4">
+          <div className="bg-[#F7F8FA] px-4 py-3">
             <dt className="flex items-center gap-2 text-xs font-medium text-[#667085]">
               <span className="h-2 w-2 rounded-full bg-[#16865B]" aria-hidden="true" />
               Confirmed requirements
@@ -221,7 +223,7 @@ export function ResultsWorkspace({
             </dd>
           </div>
 
-          <div className="px-4 py-3">
+          <div className="bg-[#F7F8FA] px-4 py-3">
             <dt className="flex items-center gap-2 text-xs font-medium text-[#667085]">
               <span className="h-2 w-2 rounded-full bg-[#B7791F]" aria-hidden="true" />
               To-be-confirmed requirements
@@ -234,7 +236,7 @@ export function ResultsWorkspace({
             </dd>
           </div>
 
-          <div className="px-4 py-3">
+          <div className="bg-[#F7F8FA] px-4 py-3">
             <dt className="flex items-center gap-2 text-xs font-medium text-[#667085]">
               <span className="h-2 w-2 rounded-full bg-[#667085]" aria-hidden="true" />
               Missing decisions
@@ -244,8 +246,21 @@ export function ResultsWorkspace({
                 {missingCount}
               </span>
               <span className="text-xs text-[#667085]">
-                {checkedCount} / {result.brief.checklist.length} checklist checked
+                {missingCount === 0 ? "No omitted client details" : "Not provided in client text"}
               </span>
+            </dd>
+          </div>
+
+          <div className="bg-[#F7F8FA] px-4 py-3">
+            <dt className="flex items-center gap-2 text-xs font-medium text-[#667085]">
+              <span className="h-2 w-2 rounded-full bg-[#5955D9]" aria-hidden="true" />
+              Checklist progress
+            </dt>
+            <dd className="mt-1 flex items-baseline gap-2">
+              <span className="text-xl font-semibold tabular-nums text-[#171923]">
+                {checkedCount} / {result.brief.checklist.length}
+              </span>
+              <span className="text-xs text-[#667085]">Internal review tracking</span>
             </dd>
           </div>
         </dl>
@@ -395,6 +410,7 @@ export function ResultsWorkspace({
               rawText={rawText}
               editsByItemId={editsByItemId}
               onUpdateEdit={onUpdateEdit}
+              onResetEdit={onResetEdit}
               editsDisabled={analysisState === "retrying" || analysisState === "analyzing"}
             />
           )}
@@ -407,6 +423,7 @@ export function ResultsWorkspace({
                   editsByItemId={editsByItemId}
                   checklistCheckedByItemId={checklistCheckedByItemId}
                   onUpdateEdit={onUpdateEdit}
+                  onResetEdit={onResetEdit}
                   disabled={analysisState === "retrying" || analysisState === "analyzing"}
                 />
               </div>

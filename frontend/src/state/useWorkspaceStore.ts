@@ -35,6 +35,7 @@ export interface WorkspaceStore {
   runAnalysis: () => Promise<void>;
   runRetryAudit: () => Promise<void>;
   updateBriefEdit: (itemId: string, editedText: string) => void;
+  resetBriefEdit: (itemId: string) => void;
   toggleChecklistItem: (itemId: string) => void;
 }
 
@@ -390,6 +391,17 @@ export function useWorkspaceStore(): WorkspaceStore {
     });
   }, []);
 
+  const resetBriefEdit = useCallback((itemId: string): void => {
+    setEditsByItemId((prev) => {
+      if (!(itemId in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+  }, []);
+
   const toggleChecklistItem = useCallback((itemId: string): void => {
     setChecklistCheckedByItemId((prev) => ({
       ...prev,
@@ -425,6 +437,7 @@ export function useWorkspaceStore(): WorkspaceStore {
     runAnalysis,
     runRetryAudit,
     updateBriefEdit,
+    resetBriefEdit,
     toggleChecklistItem,
   };
 }
