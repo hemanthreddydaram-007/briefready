@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { FileText, Loader2 } from "lucide-react";
+import { Eraser, FileText, Loader2 } from "lucide-react";
 import type { AnalysisConnectionState } from "@/components/states/StatusBanners";
 import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -39,26 +40,28 @@ export interface RequestInputPanelProps {
   onChangeRawText: (v: string) => void;
   onAnalyze?: () => void | Promise<void>;
   analysisState?: AnalysisConnectionState;
+  compact?: boolean;
 }
 
 const STATUS_HINT_MAP: Record<AnalysisConnectionState, string> = {
-  idle: "Two-step AI analysis via POST /api/analyze",
+  idle: "Verbatim preservation active — text is sent untrimmed to /api/analyze",
   analyzing: "Running two-step analysis...",
   retrying: "Retrying Call 2 semantic audit...",
-  waking: "Waking analysis service...",
-  ready: "Analysis complete — raw input preserved",
+  waking: "Waking backend service...",
+  ready: "Analysis complete — source text preserved",
   error: "Previous attempt failed — raw input preserved",
 };
 
 /**
- * Client request input panel with live Unicode code-point counting,
- * M0 bounds validation, and live two-step analysis trigger.
+ * Client request input workspace with live Unicode code-point counting,
+ * M0 bounds validation, sample insertion, safe clear control, and live trigger.
  */
 export function RequestInputPanel({
   rawText,
   onChangeRawText,
   onAnalyze,
   analysisState = "idle",
+  compact = false,
 }: RequestInputPanelProps) {
   const [touched, setTouched] = useState(false);
 
@@ -74,6 +77,7 @@ export function RequestInputPanel({
     analysisState === "retrying" ||
     analysisState === "waking";
   const isAnalyzeDisabled = isBusy || !valid || !onAnalyze;
+  const isClearDisabled = isBusy || rawText.length === 0;
 
   function handleAnalyzeClick() {
     setTouched(true);
@@ -89,34 +93,66 @@ export function RequestInputPanel({
     applySampleRequest(isBusy, onChangeRawText);
   }
 
+  function handleClear() {
+    if (isClearDisabled) {
+      return;
+    }
+    setTouched(false);
+    onChangeRawText("");
+  }
+
   return (
-    <Card className="flex h-full flex-col">
-      <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1">
-          <CardTitle>Client Request Input</CardTitle>
-          <CardDescription>
-            Paste the raw email, chat thread, or brief notes exactly as received. Text is preserved
-            verbatim without trimming or normalization.
+    <Card className="flex flex-col">
+      <CardHeader className="flex flex-col gap-3 border-b border-[#E6E8EF]/70 pb-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle className="text-base font-semibold text-[#171923]">
+              Client Request Input
+            </CardTitle>
+            <Badge className="border border-[#E6E8EF] bg-[#F7F8FA] font-medium text-[#667085]">
+              Verbatim
+            </Badge>
+          </div>
+          <CardDescription className="text-xs leading-relaxed text-[#667085] sm:text-sm">
+            Paste the raw email, chat thread, or meeting notes exactly as received. Nothing is
+            trimmed or normalized.
           </CardDescription>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={handleLoadSample}
-          disabled={isBusy}
-          className="shrink-0 self-start"
-        >
-          <FileText className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-          Try sample request
-        </Button>
+
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleLoadSample}
+            disabled={isBusy}
+          >
+            <FileText className="mr-1.5 h-3.5 w-3.5 text-[#5955D9]" aria-hidden="true" />
+            Try sample request
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={handleClear}
+            disabled={isClearDisabled}
+            aria-label="Clear client request"
+          >
+            <Eraser className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+            Clear
+          </Button>
+        </div>
       </CardHeader>
 
-      <CardContent className="flex flex-1 flex-col gap-4">
+      <CardContent className="flex flex-1 flex-col gap-4 pt-4">
         <div className="flex flex-1 flex-col gap-2">
-          <label htmlFor="client-request-input" className="text-sm font-medium">
-            Raw Client Request
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="client-request-input" className="text-sm font-medium text-[#171923]">
+              Raw Client Request
+            </label>
+            <span className="text-xs text-[#667085]">Max 256 KiB</span>
+          </div>
+
           <Textarea
             id="client-request-input"
             value={rawText}
@@ -124,12 +160,14 @@ export function RequestInputPanel({
             onBlur={() => setTouched(true)}
             readOnly={isBusy}
             placeholder="Paste client emails, chat messages, or informal project notes here..."
-            rows={12}
+            rows={compact ? 6 : 10}
             aria-invalid={showValidationError}
             aria-describedby="input-codepoint-counter input-validation-message"
             className={cn(
-              "min-h-[260px] flex-1 resize-y font-sans leading-relaxed",
-              showValidationError && "border-destructive focus-visible:ring-destructive"
+              compact ? "min-h-[140px]" : "min-h-[220px]",
+              "flex-1 resize-y font-sans leading-relaxed",
+              showValidationError &&
+                "border-[#C24145] focus-visible:border-[#C24145] focus-visible:ring-[#C24145]/25",
             )}
           />
 
@@ -138,13 +176,13 @@ export function RequestInputPanel({
               id="input-codepoint-counter"
               className={cn(
                 "tabular-nums",
-                isOversized ? "font-semibold text-destructive" : "text-muted-foreground"
+                isOversized ? "font-semibold text-[#C24145]" : "text-[#667085]",
               )}
             >
               {codePoints.toLocaleString()} / {MAX_INPUT_CODE_POINTS.toLocaleString()} Unicode code
               points
             </span>
-            <span className="text-muted-foreground">Max HTTP body: 256 KiB</span>
+            <span className="text-[#667085]">{STATUS_HINT_MAP[analysisState]}</span>
           </div>
         </div>
 
@@ -154,18 +192,27 @@ export function RequestInputPanel({
           </Alert>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <span className="text-xs text-muted-foreground">
-            {STATUS_HINT_MAP[analysisState]}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E6E8EF]/70 pt-3.5">
+          <p className="text-xs text-[#667085]">
+            {rawText.trim().length === 0
+              ? "Paste text above or load the sample request to enable analysis."
+              : "Confirmed scope requires verbatim evidence + passing semantic audit."}
+          </p>
           <Button
             type="button"
             onClick={handleAnalyzeClick}
             disabled={isAnalyzeDisabled}
             aria-busy={isBusy}
+            className="w-full sm:w-auto"
           >
-            {isBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
-            Analyze Request
+            {isBusy ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+                Analyzing...
+              </>
+            ) : (
+              "Analyze Request"
+            )}
           </Button>
         </div>
       </CardContent>

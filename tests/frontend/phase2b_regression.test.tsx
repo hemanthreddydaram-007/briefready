@@ -4,6 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { ChecklistPanel } from "@/components/brief/ChecklistPanel";
+import { EditableBriefPanel } from "@/components/brief/EditableBriefPanel";
 import { FindingsPanel } from "@/components/findings/FindingsPanel";
 import {
   RequestInputPanel,
@@ -11,6 +12,7 @@ import {
   applySampleRequest,
 } from "@/components/input/RequestInputPanel";
 import { StatusBanners } from "@/components/states/StatusBanners";
+import { ResultsWorkspace } from "@/components/workspace/ResultsWorkspace";
 import { ApiClientError } from "@/lib/api/client";
 import {
   FREELANCER_REVIEW_LABEL,
@@ -399,4 +401,116 @@ test("findings panel: renders exact backend evidence fields when present and Sou
   assert.match(html, /Completed as soon as possible/);
   assert.match(html, /<span>I need <\/span><mark[^>]*>everything completed as soon as possible<\/mark><span>\.<\/span>/);
   assert.match(html, /<code[^>]*>everything completed as soon as possible<\/code>/);
+});
+
+test("mobile checklist layout: label wraps cleanly without shrink-0 badge overflow trap", () => {
+  const result = makeSampleAnalyzeResponse("verified");
+  const editsByItemId: Record<string, ClientBriefEditState> = {
+    r1: {
+      item_id: "r1",
+      original_status: "Confirmed",
+      edited_text: "Edited concise copy",
+      is_freelancer_edited: true,
+      review_badge: FREELANCER_REVIEW_LABEL,
+    },
+  };
+
+  const checklistHtml = renderToStaticMarkup(
+    React.createElement(ChecklistPanel, {
+      checklist: result.brief.checklist,
+      checkedByItemId: {},
+      onToggleItem: () => {},
+      editsByItemId,
+    }),
+  );
+
+  assert.match(checklistHtml, /<label[^>]*class="[^"]*flex-wrap[^"]*"/);
+  assert.match(checklistHtml, /type="checkbox"[^>]*class="[^"]*shrink-0[^"]*"/);
+  assert.match(checklistHtml, /data-checklist-state="confirmed"/);
+  assert.match(checklistHtml, /whitespace-normal/);
+  assert.doesNotMatch(checklistHtml, /flex shrink-0 flex-wrap items-center/);
+});
+
+test("banners & input: Clear button renders cleanly and transient audit retry avoids duplicate Retry Semantic Audit buttons", () => {
+  const inputEmptyHtml = renderToStaticMarkup(
+    React.createElement(RequestInputPanel, {
+      rawText: "",
+      onChangeRawText: () => {},
+      onAnalyze: () => {},
+      analysisState: "idle",
+    }),
+  );
+  const clearBtnEmpty = inputEmptyHtml.match(/<button[^>]*aria-label="Clear client request"[^>]*>/);
+  assert.ok(clearBtnEmpty);
+  assert.match(clearBtnEmpty[0], /\sdisabled(?:=""|\s|>)/);
+
+  const bannerHtml = renderToStaticMarkup(
+    React.createElement(StatusBanners, {
+      healthState: "connected",
+      healthError: null,
+      lastCheckedAt: null,
+      onRetryHealth: () => {},
+      hideHealthyBanner: true,
+      analysisState: "error",
+      analysisError: "Temporary error.",
+      analysisRetryable: true,
+      retryTerminalError: null,
+      auditStatus: "unavailable",
+      warningBanner: "UNVERIFIED DRAFT — semantic audit unavailable",
+      retryAuditAvailable: true,
+      onRetryAnalysis: () => {},
+      onRetryAudit: () => {},
+    }),
+  );
+
+  const retryMatches = bannerHtml.match(/Retry Semantic Audit<\/button>/g) ?? [];
+  assert.equal(retryMatches.length, 1);
+});
+
+test("results workspace & brief document: renders all 5 accessible tabs, overview sections, and isolated suggestions", () => {
+  const verified = makeSampleAnalyzeResponse("verified");
+  const workspaceHtml = renderToStaticMarkup(
+    React.createElement(ResultsWorkspace, {
+      result: verified,
+      rawText: SAMPLE_CLIENT_REQUEST,
+      onChangeRawText: () => {},
+      onAnalyze: () => {},
+      analysisState: "ready",
+      editsByItemId: {},
+      checklistCheckedByItemId: {},
+      onUpdateEdit: () => {},
+      onToggleChecklistItem: () => {},
+    }),
+  );
+
+  assert.match(workspaceHtml, /role="tablist"/);
+  for (const label of ["Overview", "Requirements", "Draft brief", "Questions", "Suggestions"]) {
+    assert.match(workspaceHtml, new RegExp(`role="tab"[^>]*>[\\s\\S]*?${label}`));
+  }
+  assert.match(workspaceHtml, /Audit: Verified/);
+  assert.match(workspaceHtml, /req_test_001/);
+  assert.match(workspaceHtml, /Confirmed requirements/);
+  assert.match(workspaceHtml, /To-be-confirmed requirements/);
+  assert.match(workspaceHtml, /Missing decisions/);
+
+  const briefHtml = renderToStaticMarkup(
+    React.createElement(EditableBriefPanel, {
+      result: verified,
+      editsByItemId: {
+        r1: {
+          item_id: "r1",
+          original_status: "Confirmed",
+          edited_text: "Edited document line",
+          is_freelancer_edited: true,
+          review_badge: FREELANCER_REVIEW_LABEL,
+        },
+      },
+      checklistCheckedByItemId: {},
+      onUpdateEdit: () => {},
+    }),
+  );
+  assert.match(briefHtml, /Project Overview/);
+  assert.match(briefHtml, /Confirmed Scope/);
+  assert.match(briefHtml, /Freelancer-Reviewed Edits/);
+  assert.match(briefHtml, /Edited document line/);
 });

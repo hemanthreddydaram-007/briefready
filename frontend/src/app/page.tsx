@@ -1,114 +1,38 @@
 "use client";
 
-import { StatusBadge, type StatusBadgeKind } from "@/components/badges/StatusBadge";
-import { ChecklistPanel } from "@/components/brief/ChecklistPanel";
-import { EditableBriefPanel } from "@/components/brief/EditableBriefPanel";
-import { QuestionsPanel } from "@/components/brief/QuestionsPanel";
-import { SuggestionsPanel } from "@/components/brief/SuggestionsPanel";
-import { FindingsPanel } from "@/components/findings/FindingsPanel";
+import * as React from "react";
+import { CheckCircle2, FileSearch, MessageSquareWarning } from "lucide-react";
 import { RequestInputPanel } from "@/components/input/RequestInputPanel";
 import { PrivacyNotice } from "@/components/layout/PrivacyNotice";
 import { StatusBanners } from "@/components/states/StatusBanners";
-import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { ResultsWorkspace } from "@/components/workspace/ResultsWorkspace";
+import { WorkspaceHeader } from "@/components/workspace/WorkspaceHeader";
 import { useWorkspaceStore } from "@/state/useWorkspaceStore";
 
-const PREVIEW_BADGE_KINDS: readonly StatusBadgeKind[] = [
-  "Confirmed",
-  "Unclear",
-  "Missing",
-  "Conflict",
-  "Vagueness",
-  "Needs human review",
-  "Suggestion",
-];
-
-interface PreviewSection {
-  title: string;
-  description: string;
-}
-
-const OUTPUT_PREVIEW_SECTIONS: readonly PreviewSection[] = [
+const LANDING_CAPABILITIES = [
   {
-    title: "Extracted Findings & Source Quotes",
+    icon: CheckCircle2,
+    title: "Evidence-backed extraction",
     description:
-      "Every requirement grouped under Confirmed, Unclear, or Missing with verbatim quote highlighting and ambiguity warnings.",
+      "Every confirmed requirement must match a literal source quote and pass independent audit.",
   },
   {
-    title: "Editable Draft Brief & 1-to-1 Checklist",
+    icon: FileSearch,
+    title: "Safe brief & checklist",
     description:
-      "Confirmed, Unverified, and To-be-confirmed scope entries with local freelancer edits preserved across semantic audit retries.",
+      "Confirmed, unverified, and open items stay partitioned while keeping local freelancer edits clearly marked.",
   },
   {
-    title: "Prioritized Questions",
+    icon: MessageSquareWarning,
+    title: "Questions & isolated suggestions",
     description:
-      "Ranked client clarification questions (conflict questions prioritized first) mapped to related requirement items.",
+      "Ranked clarification questions highlight conflicts and missing decisions; suggestions stay outside scope.",
   },
-  {
-    title: "Suggestions",
-    description:
-      "Advisory items labelled \"Suggestion — not client-confirmed\" remain strictly isolated from confirmed scope.",
-  },
-];
+] as const;
 
 /**
- * Renders the M0 frozen contract taxonomy and output overview when no analysis
- * result is loaded yet.
- */
-function ContractTaxonomyPreviewCard() {
-  return (
-    <Card className="flex h-full flex-col">
-      <CardHeader>
-        <CardTitle>M0 Contract Taxonomy &amp; Output Preview</CardTitle>
-        <CardDescription>
-          Greyscale-legible requirement status and flag tokens defined by the frozen M0 contract.
-          Submit a client request to populate live findings, brief, checklist, and questions.
-        </CardDescription>
-      </CardHeader>
-
-      <CardContent className="flex flex-1 flex-col gap-5">
-        <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3.5">
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Contract Status &amp; Flag Taxonomy
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {PREVIEW_BADGE_KINDS.map((kind) => (
-              <StatusBadge key={kind} kind={kind} />
-            ))}
-          </div>
-        </div>
-
-        <div className="flex flex-1 flex-col gap-3">
-          {OUTPUT_PREVIEW_SECTIONS.map((section) => (
-            <div
-              key={section.title}
-              className="rounded-md border border-dashed border-border bg-background p-3.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold">{section.title}</h2>
-                <span className="text-xs text-muted-foreground">Awaiting analysis</span>
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                {section.description}
-              </p>
-            </div>
-          ))}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-/**
- * BriefReady M2 workspace integrating health/outage/retry banners, raw input bounds,
- * extracted requirement findings with verbatim quotes, editable brief, checklist,
- * prioritized client questions, and isolated advisory suggestions.
+ * BriefReady main SaaS workspace uniting global shell navigation, input-focused landing flow,
+ * operational banners, and tabbed scope analysis results.
  */
 export default function WorkspacePage() {
   const {
@@ -131,100 +55,114 @@ export default function WorkspacePage() {
     toggleChecklistItem,
   } = useWorkspaceStore();
 
+  const [isHelpOpen, setIsHelpOpen] = React.useState(false);
+
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-7xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight">BriefReady</h1>
-            <Badge className="border border-border bg-muted font-medium text-foreground">
-              Two-Step AI Workspace
-            </Badge>
-          </div>
-          <p className="text-sm text-muted-foreground">
-            Turn informal client requests into evidence-backed briefs, open questions, and clear
-            scope boundaries.
-          </p>
-        </div>
-
-        {analysisResult && (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Badge className="border border-border bg-background font-medium text-foreground">
-              Audit: {analysisResult.audit_status === "verified" ? "Verified" : "Unavailable"}
-            </Badge>
-            <Badge className="border border-border bg-muted font-mono text-[11px] text-muted-foreground">
-              {analysisResult.request_id}
-            </Badge>
-          </div>
-        )}
-      </header>
-
-      <PrivacyNotice />
-
-      <StatusBanners
+    <div className="flex min-h-screen flex-col bg-[#F7F8FA] text-[#171923]">
+      <WorkspaceHeader
         healthState={healthState}
-        healthError={healthError}
         lastCheckedAt={lastCheckedAt}
         onRetryHealth={checkBackendHealth}
-        analysisState={analysisState}
-        analysisError={analysisError}
-        analysisRetryable={analysisRetryable}
-        retryTerminalError={retryTerminalError}
-        auditStatus={analysisResult?.audit_status ?? null}
-        warningBanner={analysisResult?.warning_banner ?? null}
-        retryAuditAvailable={analysisResult?.retry_audit_available ?? false}
-        onRetryAnalysis={runAnalysis}
-        onRetryAudit={runRetryAudit}
+        hasResults={analysisResult !== null}
+        isHelpOpen={isHelpOpen}
+        onToggleHelp={() => setIsHelpOpen((prev) => !prev)}
       />
 
-      <section
-        aria-label="BriefReady Workspace"
-        className="grid grid-cols-1 gap-6 lg:grid-cols-2"
-      >
-        <RequestInputPanel
-          rawText={rawText}
-          onChangeRawText={setRawText}
-          onAnalyze={runAnalysis}
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        {isHelpOpen && (
+          <section
+            id="workspace-privacy-guide"
+            aria-label="Workflow and privacy help"
+            className="space-y-3 rounded-[14px] border border-[#E6E8EF] bg-white p-4 shadow-[0_1px_2px_rgba(23,25,35,0.04)]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[#171923]">How BriefReady Works</h2>
+              <button
+                type="button"
+                onClick={() => setIsHelpOpen(false)}
+                className="text-xs font-medium text-[#667085] hover:text-[#171923] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5955D9]"
+              >
+                Close
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-[#667085]">
+              1. Paste the raw client message verbatim (no trimming or normalization). 2. Call 1
+              extracts requirements and Python verifies literal quotes. 3. Call 2 runs a downgrade-only
+              semantic audit — if Call 2 is unavailable, BriefReady outputs an Unverified Draft
+              instead of unverified commitments.
+            </p>
+            <PrivacyNotice />
+          </section>
+        )}
+
+        <StatusBanners
+          healthState={healthState}
+          healthError={healthError}
+          lastCheckedAt={lastCheckedAt}
+          onRetryHealth={checkBackendHealth}
+          hideHealthyBanner
           analysisState={analysisState}
+          analysisError={analysisError}
+          analysisRetryable={analysisRetryable}
+          retryTerminalError={retryTerminalError}
+          auditStatus={analysisResult?.audit_status ?? null}
+          warningBanner={analysisResult?.warning_banner ?? null}
+          retryAuditAvailable={analysisResult?.retry_audit_available ?? false}
+          onRetryAnalysis={runAnalysis}
+          onRetryAudit={runRetryAudit}
         />
 
         {analysisResult === null ? (
-          <ContractTaxonomyPreviewCard />
+          <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
+            <section className="space-y-2 pt-1">
+              <h1 className="text-2xl font-semibold tracking-tight text-[#171923] sm:text-3xl">
+                Turn client conversations into clear project scope.
+              </h1>
+              <p className="max-w-2xl text-sm leading-relaxed text-[#667085] sm:text-base">
+                Understand what your client requested, what still needs clarification, and what
+                should never become an assumed commitment.
+              </p>
+            </section>
+
+            <RequestInputPanel
+              rawText={rawText}
+              onChangeRawText={setRawText}
+              onAnalyze={runAnalysis}
+              analysisState={analysisState}
+            />
+
+            {!isHelpOpen && <PrivacyNotice />}
+
+            <section aria-label="What BriefReady delivers" className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+              {LANDING_CAPABILITIES.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <div
+                    key={item.title}
+                    className="rounded-[12px] border border-[#E6E8EF] bg-white p-4 shadow-[0_1px_2px_rgba(23,25,35,0.02)]"
+                  >
+                    <Icon className="h-4 w-4 text-[#5955D9]" aria-hidden="true" />
+                    <h2 className="mt-2.5 text-sm font-semibold text-[#171923]">{item.title}</h2>
+                    <p className="mt-1 text-xs leading-relaxed text-[#667085]">{item.description}</p>
+                  </div>
+                );
+              })}
+            </section>
+          </div>
         ) : (
-          <EditableBriefPanel
+          <ResultsWorkspace
             result={analysisResult}
+            rawText={rawText}
+            onChangeRawText={setRawText}
+            onAnalyze={runAnalysis}
+            analysisState={analysisState}
             editsByItemId={editsByItemId}
             checklistCheckedByItemId={checklistCheckedByItemId}
             onUpdateEdit={updateBriefEdit}
+            onToggleChecklistItem={toggleChecklistItem}
           />
         )}
-      </section>
-
-      {analysisResult !== null && (
-        <div className="flex flex-col gap-6">
-          <FindingsPanel
-            items={analysisResult.items}
-            projectTypeDetected={analysisResult.project_type_detected}
-            rawText={rawText}
-          />
-
-          <section
-            aria-label="Checklist and Client Questions"
-            className="grid grid-cols-1 gap-6 lg:grid-cols-2"
-          >
-            <ChecklistPanel
-              checklist={analysisResult.brief.checklist}
-              checkedByItemId={checklistCheckedByItemId}
-              onToggleItem={toggleChecklistItem}
-              editsByItemId={editsByItemId}
-            />
-
-            <QuestionsPanel questions={analysisResult.questions} />
-          </section>
-
-          <SuggestionsPanel suggestions={analysisResult.suggestions} />
-        </div>
-      )}
-    </main>
+      </main>
+    </div>
   );
 }

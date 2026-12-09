@@ -11,10 +11,10 @@ export const Alert = React.forwardRef<HTMLDivElement, AlertProps>(
       ref={ref}
       role="alert"
       className={cn(
-        "relative w-full rounded-lg border p-4 text-sm",
-        variant === "default" && "border-border bg-muted/50 text-foreground",
-        variant === "warning" && "border-amber-600/50 bg-amber-50 text-amber-950",
-        variant === "destructive" && "border-destructive/50 bg-red-50 text-red-950",
+        "relative w-full rounded-[12px] border p-4 text-sm",
+        variant === "default" && "border-[#E6E8EF] bg-white text-[#171923]",
+        variant === "warning" && "border-[#B7791F]/35 bg-[#FFFBEB] text-[#78350F]",
+        variant === "destructive" && "border-[#C24145]/35 bg-[#FEF2F2] text-[#991B1B]",
         className
       )}
       {...props}
